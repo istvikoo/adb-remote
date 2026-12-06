@@ -12,7 +12,7 @@ Built with Tauri 2 (Rust) and SvelteKit (TypeScript).
 - Text input
 - Live screen view (H.264 via scrcpy, decoded with WebCodecs), with click/drag as touch and mouse wheel as scroll
 - Three screen quality presets (size, bitrate, frame rate)
-- Apps: list installed apps, open or force-stop them, and pin favorites as buttons on the remote
+- Apps: list installed apps, open or force-stop them, pin favorites as buttons on the remote, and install APKs (pick files or drop them onto the window)
 - ADB console: run shell commands on the device, with history and saved commands (a command is stopped after 15 seconds)
 - Tools: device details (model, Android version, IP, resolution, storage), sleep, wake, reboot, and opening a link on the device
 

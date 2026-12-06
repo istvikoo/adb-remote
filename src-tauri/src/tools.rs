@@ -1,5 +1,7 @@
 //! Інструменти поверх shell: застосунки, відомості про пристрій, швидкі дії.
 
+use std::fs::File;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -8,6 +10,8 @@ use serde::Serialize;
 use crate::adb::{self, Result};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Перевірка великого APK на слабкому ТВ буває довгою.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Разова команда з виводом для внутрішніх потреб (без скасування).
 fn run(serial: &str, cmd: &str) -> Result<String> {
@@ -84,6 +88,65 @@ pub fn stop_app(serial: &str, package: &str) -> Result<()> {
     } else {
         Err(out.trim().to_string())
     }
+}
+
+// ---------- встановлення APK ----------
+
+/// Виокремлює підсумок `pm install`: `Ok` при "Success", інакше текст помилки.
+pub fn parse_install_output(out: &str) -> Result<()> {
+    if out.lines().any(|l| l.trim() == "Success") {
+        return Ok(());
+    }
+    let lines = || out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let reason = lines()
+        .find(|l| l.starts_with("Failure") || l.contains("INSTALL_"))
+        // Деякі версії Android кидають виняток зі стеком замість "Failure [...]".
+        .or_else(|| lines().find_map(|l| l.find("Error: ").map(|i| &l[i + 7..])))
+        .or_else(|| lines().find(|l| !l.starts_with("at ") && !l.starts_with("...")))
+        .unwrap_or("no answer from the package manager");
+    Err(format!("Install failed: {reason}"))
+}
+
+/// Копіює APK у тимчасову теку пристрою, встановлює (з оновленням
+/// наявної версії) і прибирає за собою. `progress` отримує (надіслано, усього).
+pub fn install_apk(serial: &str, path: &Path, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    let is_apk = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
+    if !is_apk {
+        return Err("Choose an .apk file".into());
+    }
+    let mut file = File::open(path).map_err(|e| format!("Could not open the file: {e}"))?;
+    let total = file
+        .metadata()
+        .map_err(|e| format!("Could not read the file: {e}"))?
+        .len();
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let remote = format!("/data/local/tmp/adb-remote-{nonce}.apk");
+
+    progress(0, total);
+    adb::push_stream(serial, &mut file, &remote, |sent| progress(sent, total))?;
+
+    let never = AtomicBool::new(false);
+    let result = adb::shell_output(
+        serial,
+        &format!("pm install -r -t {} 2>&1", sh_quote(&remote)),
+        INSTALL_TIMEOUT,
+        &never,
+    );
+    let _ = run(serial, &format!("rm -f {}", sh_quote(&remote)));
+    let result = result?;
+    if let Some(note) = result.note {
+        if !result.output.contains("Success") {
+            return Err(format!("Install did not finish ({note})"));
+        }
+    }
+    parse_install_output(&result.output)
 }
 
 // ---------- швидкі дії ----------
@@ -216,6 +279,24 @@ mod tests {
         assert!(!valid_package("com.example$(id)"));
         assert!(launch_app("x", "a b").is_err());
         assert!(stop_app("x", "a;b").is_err());
+    }
+
+    #[test]
+    fn parses_install_output() {
+        assert!(parse_install_output("Performing Streamed Install\nSuccess\n").is_ok());
+        let err = parse_install_output(
+            "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"));
+        assert!(parse_install_output("").is_err());
+        let err = parse_install_output(
+            "Exception occurred while executing 'install':\n\
+             java.lang.IllegalArgumentException: Error: Failed to parse APK file: /x.apk\n\
+             \tat com.android.server.pm.X.y(X.java:1)\n\t... 12 more\n",
+        )
+        .unwrap_err();
+        assert_eq!(err, "Install failed: Failed to parse APK file: /x.apk");
     }
 
     #[test]

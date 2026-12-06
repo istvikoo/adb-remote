@@ -1,5 +1,8 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { invoke, Channel } from "@tauri-apps/api/core";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { onMount } from "svelte";
 
   let {
     serial,
@@ -20,6 +23,14 @@
   let message = $state("");
   let busy = $state<string | null>(null);
   let loadRun = 0;
+
+  // Встановлення APK: черга файлів і поступ поточного.
+  let installing = $state<{ name: string; index: number; count: number; sent: number; total: number } | null>(null);
+  let notice = $state("");
+  let dragOver = $state(false);
+
+  const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+  const mb = (b: number) => (b / 1048576).toFixed(1);
 
   const visible = $derived.by(() => {
     const f = filter.trim().toLowerCase();
@@ -55,6 +66,70 @@
     }
   });
 
+  async function install(paths: string[]) {
+    const target = serial;
+    if (!target || !ready || installing) return;
+    const apks = paths.filter((p) => p.toLowerCase().endsWith(".apk"));
+    if (!apks.length) {
+      message = "Choose an .apk file";
+      return;
+    }
+    message = "";
+    notice = "";
+    const done: string[] = [];
+    const failed: string[] = [];
+    for (const [i, path] of apks.entries()) {
+      const name = fileName(path);
+      installing = { name, index: i + 1, count: apks.length, sent: 0, total: 0 };
+      const onProgress = new Channel<[number, number]>();
+      onProgress.onmessage = ([sent, total]) => {
+        if (installing) installing = { ...installing, sent, total };
+      };
+      try {
+        await invoke("install_apk", { serial: target, path, onProgress });
+        done.push(name);
+      } catch (e) {
+        failed.push(`${name}: ${e}`);
+      }
+    }
+    installing = null;
+    if (failed.length) message = failed.join("\n");
+    if (done.length) {
+      notice = done.length === 1 ? `Installed ${done[0]}` : `Installed ${done.length} apps`;
+      if (serial === target) load(target, showAll);
+    }
+  }
+
+  async function pickApk() {
+    const picked = await open({
+      multiple: true,
+      directory: false,
+      filters: [{ name: "Android package", extensions: ["apk"] }],
+    });
+    if (picked) install(Array.isArray(picked) ? picked : [picked]);
+  }
+
+  onMount(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const p = event.payload;
+        if (p.type === "enter") dragOver = ready && !installing && p.paths.some((x) => x.toLowerCase().endsWith(".apk"));
+        else if (p.type === "leave") dragOver = false;
+        else if (p.type === "drop") {
+          const wanted = dragOver;
+          dragOver = false;
+          if (wanted) install(p.paths);
+        }
+      })
+      .then((fn) => (disposed ? fn() : (unlisten = fn)));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  });
+
   async function act(cmd: "launch_app" | "stop_app", pkg: string) {
     if (!serial || busy) return;
     busy = pkg;
@@ -69,17 +144,42 @@
   }
 </script>
 
-<section class="apps">
+<section class="apps" class:drop={dragOver}>
   <div class="bar">
     <input bind:value={filter} placeholder="Filter" autocomplete="off" spellcheck="false" />
     <button class="plain" disabled={!ready || loading} onclick={() => serial && load(serial, showAll)}>
       {loading ? "…" : "Refresh"}
     </button>
   </div>
-  <label class="check">
-    <input type="checkbox" bind:checked={showAll} disabled={!ready} />
-    Show system apps
-  </label>
+  <div class="bar between">
+    <label class="check">
+      <input type="checkbox" bind:checked={showAll} disabled={!ready} />
+      Show system apps
+    </label>
+    <button class="plain" disabled={!ready || installing !== null} onclick={pickApk} title="Or drop .apk files onto the window">
+      Install APK…
+    </button>
+  </div>
+
+  {#if installing}
+    {@const pct = installing.total ? Math.round((installing.sent / installing.total) * 100) : 0}
+    {@const uploaded = installing.total > 0 && installing.sent >= installing.total}
+    <div class="progress">
+      <div class="label">
+        <span class="name" title={installing.name}>
+          {installing.count > 1 ? `${installing.index}/${installing.count} · ` : ""}{installing.name}
+        </span>
+        <span>
+          {#if uploaded}Installing…{:else if installing.total}{mb(installing.sent)} / {mb(installing.total)} MB{:else}Preparing…{/if}
+        </span>
+      </div>
+      <div class="track"><div class="fill" class:pulse={uploaded} style:width="{uploaded ? 100 : pct}%"></div></div>
+    </div>
+  {/if}
+
+  {#if notice}
+    <button class="notice" onclick={() => (notice = "")} title="Dismiss">{notice}</button>
+  {/if}
 
   {#if message}
     <button class="error" onclick={() => (message = "")} title="Dismiss">{message}</button>
@@ -121,6 +221,60 @@
   .bar {
     display: flex;
     gap: 8px;
+  }
+  .bar.between {
+    justify-content: space-between;
+    align-items: center;
+  }
+  .apps.drop {
+    outline: 2px dashed #5b8cff;
+    outline-offset: 4px;
+    border-radius: 12px;
+  }
+  .progress {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    background: #1b1d22;
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+  .progress .label {
+    display: flex;
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .progress .label > span:last-child {
+    flex: none;
+    opacity: 0.7;
+  }
+  .track {
+    height: 4px;
+    background: #2c2f37;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .fill {
+    height: 100%;
+    background: #5b8cff;
+    transition: width 0.15s;
+  }
+  .fill.pulse {
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.4;
+    }
+  }
+  .notice {
+    background: #1c3a26;
+    border: 1px solid #2b6b3f;
+    color: #b4ffc8;
+    border-radius: 10px;
+    padding: 8px 12px;
+    text-align: left;
   }
   input:not([type]) {
     flex: 1;
@@ -211,5 +365,6 @@
     border-radius: 10px;
     padding: 8px 12px;
     text-align: left;
+    white-space: pre-line;
   }
 </style>

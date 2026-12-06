@@ -265,28 +265,57 @@ pub fn open_service(serial: &str, service: &str) -> Result<TcpStream> {
 
 /// Копіює дані у файл на пристрої (протокол sync, аналог `adb push`).
 pub fn push(serial: &str, data: &[u8], remote_path: &str) -> Result<()> {
+    push_stream(serial, &mut &data[..], remote_path, |_| {})
+}
+
+/// Потоково копіює вміст `src` у файл на пристрої, повідомляючи `progress`
+/// кількість уже надісланих байтів. Великий файл не тримаємо в пам'яті.
+pub fn push_stream(
+    serial: &str,
+    src: &mut dyn Read,
+    remote_path: &str,
+    mut progress: impl FnMut(u64),
+) -> Result<()> {
     let mut s = open_service(serial, "sync:")?;
-    s.set_read_timeout(Some(Duration::from_secs(20)))
+    // Запис може чекати, поки пристрій по Wi-Fi вичитає попередні шматки.
+    s.set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(io_err)?;
 
-    let mut out = Vec::with_capacity(data.len() + 256);
     let target = format!("{remote_path},33188"); // 0100644
-    out.extend_from_slice(b"SEND");
-    out.extend_from_slice(&(target.len() as u32).to_le_bytes());
-    out.extend_from_slice(target.as_bytes());
-    for chunk in data.chunks(64 * 1024) {
-        out.extend_from_slice(b"DATA");
-        out.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
-        out.extend_from_slice(chunk);
+    let mut head = Vec::with_capacity(target.len() + 8);
+    head.extend_from_slice(b"SEND");
+    head.extend_from_slice(&(target.len() as u32).to_le_bytes());
+    head.extend_from_slice(target.as_bytes());
+    s.write_all(&head).map_err(io_err)?;
+
+    const CHUNK: usize = 64 * 1024;
+    let mut buf = vec![0u8; CHUNK + 8];
+    let mut sent = 0u64;
+    loop {
+        let n = read_full(src, &mut buf[8..])
+            .map_err(|e| format!("Could not read the file: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        buf[..4].copy_from_slice(b"DATA");
+        buf[4..8].copy_from_slice(&(n as u32).to_le_bytes());
+        s.write_all(&buf[..n + 8]).map_err(io_err)?;
+        sent += n as u64;
+        progress(sent);
     }
+
     let mtime = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as u32)
         .unwrap_or(0);
-    out.extend_from_slice(b"DONE");
-    out.extend_from_slice(&mtime.to_le_bytes());
-    s.write_all(&out).map_err(io_err)?;
+    let mut done = Vec::with_capacity(8);
+    done.extend_from_slice(b"DONE");
+    done.extend_from_slice(&mtime.to_le_bytes());
+    s.write_all(&done).map_err(io_err)?;
 
+    // Пристрій відповідає, лише коли дописав файл на диск.
+    s.set_read_timeout(Some(Duration::from_secs(60)))
+        .map_err(io_err)?;
     let mut reply = [0u8; 8];
     s.read_exact(&mut reply).map_err(io_err)?;
     let len = u32::from_le_bytes([reply[4], reply[5], reply[6], reply[7]]) as usize;
@@ -302,6 +331,20 @@ pub fn push(serial: &str, data: &[u8], remote_path: &str) -> Result<()> {
         }
         _ => Err("Invalid response while copying the file".into()),
     }
+}
+
+/// Читає, доки буфер не заповниться або файл не скінчиться.
+fn read_full(src: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match src.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
 }
 
 // ---------- разові команди з виводом ----------
@@ -529,6 +572,21 @@ mod tests {
     }
 
     /// Потребує встановленого adb: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_push_stream() {
+        let serial = std::env::var("ADB_REMOTE_TEST_SERIAL").expect("ADB_REMOTE_TEST_SERIAL");
+        let never = AtomicBool::new(false);
+        // Не кратне розміру шматка, щоб перевірити й останній неповний.
+        let data: Vec<u8> = (0..1_500_001u32).map(|i| (i % 251) as u8).collect();
+        let remote = "/data/local/tmp/adb-remote-test.bin";
+        let mut last = 0;
+        push_stream(&serial, &mut &data[..], remote, |n| last = n).unwrap();
+        assert_eq!(last, data.len() as u64);
+        let r = shell_output(&serial, &format!("wc -c < {remote}; rm -f {remote}"), Duration::from_secs(5), &never).unwrap();
+        assert_eq!(r.output.trim(), data.len().to_string());
+    }
+
     #[test]
     #[ignore]
     fn talks_to_real_server() {

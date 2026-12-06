@@ -200,6 +200,19 @@ fn stop_app(serial: String, package: String) -> Result<(), String> {
     tools::stop_app(&serial, &package)
 }
 
+/// Встановлює APK з диска; `on_progress` отримує `[надіслано, усього]` байтів.
+#[tauri::command(async)]
+fn install_apk(serial: String, path: String, on_progress: Channel<[u64; 2]>) -> Result<(), String> {
+    let mut last = std::time::Instant::now() - Duration::from_secs(1);
+    tools::install_apk(&serial, std::path::Path::new(&path), |sent, total| {
+        // Не частіше ~10 разів на секунду, але кінець надсилаємо завжди.
+        if sent == total || last.elapsed() >= Duration::from_millis(100) {
+            last = std::time::Instant::now();
+            let _ = on_progress.send([sent, total]);
+        }
+    })
+}
+
 #[tauri::command(async)]
 fn device_info(serial: String) -> Result<tools::DeviceInfo, String> {
     tools::device_info(&serial)
@@ -224,6 +237,7 @@ fn reboot_device(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(Sessions::default())
         .manage(Mirrors::default())
         .manage(ConsoleCancel::default())
@@ -244,6 +258,7 @@ pub fn run() {
             list_apps,
             launch_app,
             stop_app,
+            install_apk,
             device_info,
             open_url,
             reboot_device
