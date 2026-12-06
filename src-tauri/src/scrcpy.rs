@@ -11,6 +11,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use crate::adb::{self, Result};
+use crate::h264;
 
 const SERVER_JAR: &[u8] = include_bytes!("../resources/scrcpy-server");
 const SERVER_VERSION: &str = "5.0.1";
@@ -126,12 +127,15 @@ impl Framer {
             Packet::Config(data) => {
                 let codec = avc_codec_string(&data)
                     .ok_or("H.264 parameters not found in the video stream")?;
-                self.pending_config = data;
+                // Без цього декодер WebKit тримає до 16 кадрів перед показом.
+                self.pending_config = h264::patch_annexb(&data);
                 let mut m = vec![OUT_CONFIG];
                 m.extend_from_slice(codec.as_bytes());
                 Ok(m)
             }
             Packet::Frame { pts, key, data } => {
+                // Деякі енкодери повторюють SPS у ключових кадрах.
+                let data = if key { h264::patch_annexb(&data) } else { data };
                 let config = std::mem::take(&mut self.pending_config);
                 let mut m = Vec::with_capacity(9 + config.len() + data.len());
                 m.push(if key { OUT_KEY_FRAME } else { OUT_DELTA_FRAME });
@@ -667,6 +671,71 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         assert!(mirror.is_alive());
         assert!(session.is_some() && codec.is_some() && keys >= 1);
+        drop(mirror);
+    }
+
+    /// Заміри потоку: `ADB_REMOTE_TEST_SERIAL=… MIRROR=960,1500000,20 cargo test -- --ignored live_mirror_stats --nocapture`.
+    /// Щоб картинка змінювалась, по черзі натискає «вниз»/«вгору» (відкрийте список, напр. Налаштування).
+    /// `DUMP=файл` зберігає повідомлення для інтерфейсу (u32 LE довжина + байти).
+    #[test]
+    #[ignore]
+    fn live_mirror_stats() {
+        let serial = std::env::var("ADB_REMOTE_TEST_SERIAL").expect("ADB_REMOTE_TEST_SERIAL");
+        let o: Vec<u32> = std::env::var("MIRROR").unwrap_or("960,1500000,20".into())
+            .split(',').map(|x| x.parse().unwrap()).collect();
+        let opts = MirrorOptions { max_size: o[0] as u16, bit_rate: o[1], max_fps: o[2] as u8 };
+        let (tx, rx) = std::sync::mpsc::channel::<(std::time::Instant, Vec<u8>)>();
+        let mirror = Mirror::start(&serial, &opts, move |m| tx.send((std::time::Instant::now(), m)).is_ok()).unwrap();
+        let t0 = std::time::Instant::now();
+        let mut last: Option<std::time::Instant> = None;
+        let mut gaps = Vec::new();
+        let mut dump = std::env::var("DUMP").ok().map(|p| std::fs::File::create(p).unwrap());
+        let mut pts_gaps = Vec::new();
+        let mut last_pts: Option<u64> = None;
+        let mut delays: Vec<i64> = Vec::new(); // прибуття відносно захоплення, мс
+        let mut base: Option<(std::time::Instant, u64)> = None;
+        let (mut frames, mut keys, mut bytes, mut biggest) = (0, 0, 0usize, 0usize);
+        let mut next_key = t0;
+        let mut right = true;
+        while t0.elapsed() < Duration::from_secs(10) {
+            if std::time::Instant::now() >= next_key {
+                let k = if right { 20 } else { 19 };
+                right = !right;
+                mirror.send(msg_keycode(ACTION_DOWN, k, 0, 0)).unwrap();
+                mirror.send(msg_keycode(ACTION_UP, k, 0, 0)).unwrap();
+                next_key += Duration::from_millis(400);
+            }
+            let Ok((at, m)) = rx.recv_timeout(Duration::from_millis(20)) else { continue };
+            if let Some(f) = dump.as_mut() {
+                f.write_all(&(m.len() as u32).to_le_bytes()).unwrap();
+                f.write_all(&m).unwrap();
+            }
+            if m[0] == OUT_KEY_FRAME || m[0] == OUT_DELTA_FRAME {
+                frames += 1;
+                if m[0] == OUT_KEY_FRAME { keys += 1 }
+                bytes += m.len();
+                biggest = biggest.max(m.len());
+                if let Some(l) = last { gaps.push((at - l).as_millis() as u64) }
+                let pts = u64::from_be_bytes(m[1..9].try_into().unwrap());
+                if let Some(lp) = last_pts { pts_gaps.push(pts.saturating_sub(lp) / 1000) }
+                last_pts = Some(pts);
+                let (bt, bp) = *base.get_or_insert((at, pts));
+                delays.push((at - bt).as_millis() as i64 - (pts as i64 - bp as i64) / 1000);
+                last = Some(at);
+            }
+            if m[0] == OUT_ENDED { panic!("ended: {}", String::from_utf8_lossy(&m[1..])) }
+        }
+        gaps.sort();
+        let pct = |p: f64| gaps.get(((gaps.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(0);
+        println!("frames={frames} keys={keys} fps={:.1} kbps={} biggest={}KB gap p50={} p90={} p99={} max={}ms",
+            frames as f64 / 10.0, bytes * 8 / 10 / 1000, biggest / 1024, pct(0.5), pct(0.9), pct(0.99), pct(1.0));
+        pts_gaps.sort();
+        delays.sort();
+        let min = delays.first().copied().unwrap_or(0);
+        let d = |p: f64| delays.get(((delays.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(0) - min;
+        println!("capture gap p50={} p90={} max={}ms | extra delay p50={} p90={} max={}ms",
+            pts_gaps.get(pts_gaps.len() / 2).copied().unwrap_or(0), pts_gaps.get(pts_gaps.len() * 9 / 10).copied().unwrap_or(0),
+            pts_gaps.last().copied().unwrap_or(0), d(0.5), d(0.9), d(1.0));
         drop(mirror);
     }
 

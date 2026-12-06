@@ -1,4 +1,5 @@
 mod adb;
+mod h264;
 mod scrcpy;
 mod tools;
 
