@@ -874,7 +874,7 @@
       </label>
       {#if answer}
         <form onsubmit={(e) => { e.preventDefault(); finishPin(pin); }}>
-          <input bind:value={pin} placeholder="6-digit TV code" maxlength="6" pattern="[a-fA-F0-9]{6}" required autocomplete="off" />
+          <input bind:value={pin} placeholder="6-digit TV code" maxlength="6" pattern={"[a-fA-F0-9]{6}"} required autocomplete="off" />
           <button class="primary">Pair</button>
           <button type="button" onclick={() => finishPin("")}>Cancel</button>
         </form>
