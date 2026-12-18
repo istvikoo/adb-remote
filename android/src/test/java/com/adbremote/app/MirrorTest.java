@@ -1,5 +1,6 @@
 package com.adbremote.app;
 
+import com.tananaev.adblib.AdbStream;
 import org.junit.Test;
 import java.io.*;
 import java.util.ArrayList;
@@ -13,6 +14,25 @@ public class MirrorTest {
 
     private void read() throws IOException {
         Mirror.readFrames(new DataInputStream(new ByteArrayInputStream(data.toByteArray())), messages::add);
+    }
+
+    @Test public void readsAcrossAdbPacketsWithoutFetchingForEmptyRead() throws IOException {
+        AdbStream stream = new AdbStream(null, 0) {
+            private final byte[][] packets = {{(byte) 0xff}, {}, {1, 2, 3}, {4, 5}};
+            private int index;
+
+            @Override public byte[] read() throws IOException {
+                if (index == packets.length) throw new EOFException();
+                return packets[index++];
+            }
+        };
+        DataInputStream in = Mirror.input(stream);
+        assertEquals(0, in.read(new byte[0]));
+        assertEquals(255, in.read());
+        assertEquals(0x01020304, in.readInt());
+        assertEquals(5, in.read());
+        assertEquals(0, in.read(new byte[0]));
+        assertThrows(EOFException.class, in::read);
     }
 
     @Test public void attachesConfigOnlyToFirstFrame() throws IOException {

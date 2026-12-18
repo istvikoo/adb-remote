@@ -39,17 +39,22 @@ final class Mirror implements Closeable {
     }
 
     // ADB messages may split a header or contain parts of several frames.
-    private static DataInputStream input(AdbStream stream) {
+    static DataInputStream input(AdbStream stream) {
         return new DataInputStream(new InputStream() {
             byte[] data = new byte[0];
             int offset;
 
-            @Override public int read(byte[] b, int start, int length) throws IOException {
+            private void ensureData() throws IOException {
                 while (offset == data.length) {
                     try { data = stream.read(); }
                     catch (InterruptedException e) { throw new InterruptedIOException(); }
                     offset = 0;
                 }
+            }
+
+            @Override public int read(byte[] b, int start, int length) throws IOException {
+                if (length == 0) return 0;
+                ensureData();
                 int n = Math.min(length, data.length - offset);
                 System.arraycopy(data, offset, b, start, n);
                 offset += n;
@@ -57,9 +62,8 @@ final class Mirror implements Closeable {
             }
 
             @Override public int read() throws IOException {
-                byte[] b = new byte[1];
-                read(b, 0, 1);
-                return b[0] & 255;
+                ensureData();
+                return data[offset++] & 255;
             }
         });
     }

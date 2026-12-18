@@ -6,6 +6,15 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.*;
 
 public class AdbTaskTest {
+    @Test public void keepsFirstStopReasonWhenCleanupRacesCancellation() {
+        AdbTask task = new AdbTask();
+        assertTrue(task.isRunning());
+        task.stop("Stopped");
+        task.stop("Finished");
+        assertFalse(task.isRunning());
+        assertEquals("Stopped", task.error(new java.io.IOException()));
+    }
+
     @Test public void transportsShellTextWithoutReinterpretingIt() {
         String command = "echo 'Привіт' | wc -c";
         String service = AdbTask.service(command);

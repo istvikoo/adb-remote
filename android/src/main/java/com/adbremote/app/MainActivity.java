@@ -69,22 +69,25 @@ public class MainActivity extends Activity {
             (view, message, origin, mainFrame, reply) -> {
                 if (!mainFrame) return;
                 String data = message.getData();
-                ExecutorService executor = worker;
+                if (data == null) return;
+                JSONObject request;
                 try {
-                    if ("tv".equals(new JSONObject(data).optString("action"))) executor = tvWorker;
-                } catch (JSONException ignored) {}
+                    request = new JSONObject(data);
+                } catch (JSONException invalid) {
+                    return;
+                }
+                ExecutorService executor = "tv".equals(request.optString("action")) ? tvWorker : worker;
                 executor.execute(() -> {
-                    String result = handle(data, reply);
+                    String result = handle(request, reply);
                     if (result != null) post(reply, result);
                 });
             });
         web.loadUrl(ORIGIN + "/");
     }
 
-    private String handle(String data, JavaScriptReplyProxy reply) {
+    private String handle(JSONObject request, JavaScriptReplyProxy reply) {
         JSONObject response = new JSONObject();
         try {
-            JSONObject request = new JSONObject(data);
             response.put("id", request.getInt("id"));
             String action = request.getString("action");
             if (action.equals("tv")) {
@@ -175,6 +178,9 @@ public class MainActivity extends Activity {
     private void startTask(String action, JSONObject request, JSONObject response, JavaScriptReplyProxy reply)
             throws JSONException {
         boolean apk = action.equals("install_apk");
+        AdbTask active = apk ? installer : console;
+        if (active != null && active.isRunning())
+            throw new IllegalArgumentException(apk ? "Installation already running" : "Command already running");
         Uri uri = apk ? selected.remove(request.getString("path")) : null;
         if (apk && uri == null) throw new IllegalArgumentException("Select the APK again");
         int id = request.getInt("id");
@@ -386,6 +392,7 @@ public class MainActivity extends Activity {
         stopMirror();
         if (console != null) console.stop("Disconnected");
         if (installer != null) installer.stop("Disconnected");
+        console = installer = null;
         selected.clear();
         if (socket != null) {
             try { socket.close(); } catch (IOException ignored) {}

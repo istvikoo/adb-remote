@@ -18,7 +18,12 @@ final class AdbTask {
     private volatile String stopped;
     private static final int LIMIT = 256 * 1024;
 
-    void stop(String reason) {
+    boolean isRunning() {
+        return stopped == null;
+    }
+
+    synchronized void stop(String reason) {
+        if (stopped != null) return;
         stopped = reason;
         try { socket.close(); } catch (IOException ignored) {}
     }

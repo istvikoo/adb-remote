@@ -12,6 +12,7 @@ import org.json.*;
 
 final class TvSocket {
     private static final String ALIAS = "remote-v2";
+    private final byte[] buffer = new byte[8192];
     private SSLSocket socket;
     private String id;
 
@@ -35,8 +36,9 @@ final class TvSocket {
         if (!store.containsAlias(ALIAS)) {
             KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
             generator.initialize(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
-                .setKeySize(2048).setDigests("SHA-256", "SHA-384", "SHA-512")
-                .setSignaturePaddings("PKCS1", "PSS").build());
+                .setKeySize(2048)
+                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS).build());
             generator.generateKeyPair();
         }
         PrivateKey key = (PrivateKey) store.getKey(ALIAS, null);
@@ -87,7 +89,6 @@ final class TvSocket {
                 break;
             case "read":
                 JSONArray result = new JSONArray();
-                byte[] buffer = new byte[8192];
                 try {
                     int count = socket.getInputStream().read(buffer);
                     if (count < 0) throw new EOFException("TV disconnected");
