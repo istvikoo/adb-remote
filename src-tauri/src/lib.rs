@@ -2,6 +2,7 @@ mod adb;
 mod h264;
 mod scrcpy;
 mod tools;
+mod updates;
 
 use adb::{Device, Sessions};
 use scrcpy::{Mirror, MirrorOptions, Mirrors};
@@ -241,6 +242,8 @@ pub fn run() {
         .manage(Mirrors::default())
         .manage(ConsoleCancel::default())
         .invoke_handler(tauri::generate_handler![
+            updates::has_update,
+            updates::open_release,
             list_devices,
             connect,
             disconnect,

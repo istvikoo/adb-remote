@@ -18,6 +18,10 @@ Built with Tauri 2 (Rust) and SvelteKit (TypeScript).
 
 While the screen view is on, key presses go through the scrcpy control channel as real press and release events (so holding a button works like on a hardware remote) and are near-instant, and non-Latin text is typed via the device clipboard. With the screen view off, keys are sent with `input keyevent` over a persistent shell, which is slower on weak devices and limited to ASCII text.
 
+## Updates
+
+ADB Remote checks GitHub Releases at startup. Expand the device menu and select **Check for updates** to retry manually. When a newer stable version is available, select **Open release** to download the installer in your browser. Installation is manual.
+
 ## Requirements
 
 - macOS 13.3 or later (Apple Silicon or Intel), or Windows 10/11 (x64)

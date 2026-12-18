@@ -2,6 +2,7 @@
   import { invoke, Channel } from "@tauri-apps/api/core";
   import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
+  import Updates from "$lib/Updates.svelte";
   import Console from "$lib/Console.svelte";
   import Apps from "$lib/Apps.svelte";
   import Tools from "$lib/Tools.svelte";
@@ -579,6 +580,7 @@
     {@render key("⏻", KEY.power, { cls: "power", title: "Power" })}
   </header>
 
+  <Updates expanded={showDevices} />
   {#if showDevices}
     <section class="panel">
       <form
