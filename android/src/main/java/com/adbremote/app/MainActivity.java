@@ -1,0 +1,183 @@
+package com.adbremote.app;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.webkit.*;
+import androidx.webkit.WebViewAssetLoader;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import com.tananaev.adblib.*;
+import org.json.*;
+
+import java.io.*;
+import java.net.*;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.concurrent.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+public class MainActivity extends Activity {
+    private static final String ORIGIN = "https://appassets.androidplatform.net";
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
+    private WebView web;
+    private Socket socket;
+    private AdbStream shell;
+    private String serial;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            android.widget.TextView message = new android.widget.TextView(this);
+            message.setText("Update Android System WebView to use ADB Remote.");
+            setContentView(message);
+            return;
+        }
+        web = new WebView(this);
+        setContentView(web);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setAllowFileAccess(false);
+        WebViewAssetLoader assets = new WebViewAssetLoader.Builder()
+            .addPathHandler("/", new WebViewAssetLoader.AssetsPathHandler(this)).build();
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return true;
+            }
+
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                android.net.Uri uri = request.getUrl();
+                if (uri.toString().equals(ORIGIN + "/")) uri = uri.buildUpon().path("/index.html").build();
+                WebResourceResponse resource = assets.shouldInterceptRequest(uri);
+                return resource != null ? resource : new WebResourceResponse("text/plain", "UTF-8", null);
+            }
+        });
+        WebViewCompat.addWebMessageListener(web, "AndroidRemote", Collections.singleton(ORIGIN),
+            (view, message, origin, mainFrame, reply) -> {
+                if (!mainFrame) return;
+                String data = message.getData();
+                worker.execute(() -> {
+                    String result = handle(data);
+                    runOnUiThread(() -> {
+                        if (web != null) reply.postMessage(result);
+                    });
+                });
+            });
+        web.loadUrl(ORIGIN + "/");
+    }
+
+    private String handle(String data) {
+        JSONObject response = new JSONObject();
+        try {
+            JSONObject request = new JSONObject(data);
+            response.put("id", request.getInt("id"));
+            response.put("value", execute(request));
+        } catch (Exception e) {
+            if (!(e instanceof IllegalArgumentException)) disconnect();
+            try {
+                response.put("error", e.getMessage() == null ? "ADB connection failed" : e.getMessage());
+            } catch (JSONException impossible) {
+                throw new AssertionError(impossible);
+            }
+        }
+        return response.toString();
+    }
+
+    private Object execute(JSONObject request) throws Exception {
+        String command = request.getString("command");
+        if (command.equals("list_devices")) {
+            JSONArray devices = new JSONArray();
+            if (shell != null && !shell.isClosed())
+                devices.put(new JSONObject().put("serial", serial).put("state", "device"));
+            return devices;
+        }
+        if (command.equals("connect")) {
+            String address = request.getString("address").trim();
+            if (!address.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}(:[0-9]{1,5})?"))
+                throw new IllegalArgumentException("Enter IPv4 or IPv4:port");
+            String[] parts = address.split(":");
+            int port = parts.length == 2 ? Integer.parseInt(parts[1]) : 5555;
+            if (port < 1 || port > 65535 || !android.util.Patterns.IP_ADDRESS.matcher(parts[0]).matches())
+                throw new IllegalArgumentException("Invalid address or port");
+            disconnect();
+            File privateKey = new File(getNoBackupFilesDir(), "adbkey");
+            File publicKey = new File(getNoBackupFilesDir(), "adbkey.pub");
+            AdbBase64 encoder = Base64.getEncoder()::encodeToString;
+            AdbCrypto crypto;
+            if (privateKey.exists() && publicKey.exists()) {
+                crypto = AdbCrypto.loadAdbKeyPair(encoder, privateKey, publicKey);
+            } else {
+                crypto = AdbCrypto.generateAdbKeyPair(encoder);
+                crypto.saveAdbKeyPair(privateKey, publicKey);
+            }
+            socket = new Socket();
+            socket.connect(new InetSocketAddress(parts[0], port), 5000);
+            AdbConnection connection = AdbConnection.create(socket, crypto);
+            if (!connection.connect(45, TimeUnit.SECONDS, false))
+                throw new IOException("Confirm debugging on the TV and retry");
+            ScheduledFuture<?> deadline = timeout(socket);
+            try {
+                shell = connection.open("shell:sh");
+            } finally {
+                deadline.cancel(false);
+            }
+            serial = parts[0] + ":" + port;
+            return serial;
+        }
+        if (serial == null || !serial.equals(request.getString("serial")))
+            throw new IllegalArgumentException("Device disconnected");
+        if (command.equals("disconnect")) {
+            disconnect();
+            return null;
+        }
+        String input;
+        if (command.equals("send_key")) {
+            int key = request.getInt("keycode");
+            if (key < 0 || key > 300) throw new IllegalArgumentException("Invalid key");
+            input = "input keyevent " + key;
+        } else if (command.equals("send_text")) {
+            input = Input.text(request.getString("text"));
+        } else {
+            throw new IllegalArgumentException("Unknown command");
+        }
+        ScheduledFuture<?> deadline = timeout(socket);
+        try {
+            shell.write((input + " && echo REMOTE_OK || echo REMOTE_FAIL\n").getBytes(UTF_8));
+            StringBuilder output = new StringBuilder();
+            while (output.length() < 8192) {
+                output.append(new String(shell.read(), UTF_8));
+                if (output.indexOf("REMOTE_OK") >= 0) return null;
+                if (output.indexOf("REMOTE_FAIL") >= 0) break;
+            }
+            throw new IOException("Android rejected input");
+        } finally {
+            deadline.cancel(false);
+        }
+    }
+
+    private ScheduledFuture<?> timeout(Socket target) {
+        return timer.schedule(() -> {
+            try { target.close(); } catch (IOException ignored) {}
+        }, 10, TimeUnit.SECONDS);
+    }
+
+    private void disconnect() {
+        if (socket != null) {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+        socket = null;
+        shell = null;
+        serial = null;
+    }
+
+    @Override public void onDestroy() {
+        worker.execute(() -> {
+            disconnect();
+            timer.shutdown();
+        });
+        worker.shutdown();
+        if (web != null) web.destroy();
+        web = null;
+        super.onDestroy();
+    }
+}

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke, Channel } from "@tauri-apps/api/core";
+  import { invoke as desktopInvoke, Channel } from "@tauri-apps/api/core";
   import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
   import Updates from "$lib/Updates.svelte";
@@ -10,6 +10,9 @@
   type Device = { serial: string; state: string; model: string | null };
 
   import { KEY, keyFor } from "$lib/keys";
+
+  import { android, androidInvoke } from "$lib/android";
+  const invoke = android ? androidInvoke : desktopInvoke;
 
   const SAVED_KEY = "adb-remote.saved";
 
@@ -144,12 +147,14 @@
     error = "";
     try {
       const serial = await invoke<string>("connect", { address: addr });
+      if (android) error = "";
       remember(serial);
       address = "";
       await refresh();
       if (devices.some((d) => d.serial === serial && d.state === "device")) {
         active = serial;
         showDevices = false;
+        if (android) return;
         // Already mirroring another device: switch instead of closing the view.
         if (mirroring) await stopMirror(true);
         startMirror();
@@ -176,6 +181,7 @@
     try {
       await invoke("send_key", { serial: active, keycode, longpress });
     } catch (e) {
+      if (android) await refresh();
       error = String(e);
     }
   }
@@ -238,6 +244,7 @@
       await invoke("send_text", { serial, text: sent });
       if (text === sent && active === serial) text = "";
     } catch (e) {
+      if (android) await refresh();
       error = String(e);
     }
   }
@@ -515,6 +522,10 @@
 
   onMount(() => {
     loadSaved();
+    if (android) {
+      refresh();
+      return;
+    }
     loadQuality();
     loadFavorites();
     // After a page reload the backend may still be streaming to nobody.
@@ -570,19 +581,24 @@
       </span>
       <span class="chev">{showDevices ? "▴" : "▾"}</span>
     </button>
-    <button
-      class="view"
-      class:on={mirroring}
-      disabled={!ready || mirrorBusy}
-      title={mirroring ? "Turn off screen view" : "Show the device screen"}
-      onclick={() => (mirroring ? stopMirror() : startMirror())}
-    >Screen</button>
+    {#if !android}
+      <button
+        class="view"
+        class:on={mirroring}
+        disabled={!ready || mirrorBusy}
+        title={mirroring ? "Turn off screen view" : "Show the device screen"}
+        onclick={() => (mirroring ? stopMirror() : startMirror())}
+      >Screen</button>
+    {/if}
     {@render key("⏻", KEY.power, { cls: "power", title: "Power" })}
   </header>
 
-  <Updates expanded={showDevices} />
+  {#if !android}
+    <Updates expanded={showDevices} />
+  {/if}
   {#if showDevices}
     <section class="panel">
+      {#if android && connecting}<span>Allow debugging on the TV</span>{/if}
       <form
         onsubmit={(e) => {
           e.preventDefault();
@@ -600,14 +616,16 @@
         </button>
       </form>
 
-      <label class="quality">
-        <span>Screen quality</span>
-        <select value={quality} onchange={(e) => setQuality(e.currentTarget.value)} disabled={mirrorBusy}>
-          {#each Object.entries(QUALITY) as [k, q] (k)}
-            <option value={k}>{q.label} · up to {q.maxSize} px · {q.bitRate / 1_000_000} Mbps · {q.maxFps} fps</option>
-          {/each}
-        </select>
-      </label>
+      {#if !android}
+        <label class="quality">
+          <span>Screen quality</span>
+          <select value={quality} onchange={(e) => setQuality(e.currentTarget.value)} disabled={mirrorBusy}>
+            {#each Object.entries(QUALITY) as [k, q] (k)}
+              <option value={k}>{q.label} · up to {q.maxSize} px · {q.bitRate / 1_000_000} Mbps · {q.maxFps} fps</option>
+            {/each}
+          </select>
+        </label>
+      {/if}
 
       {#each devices as d (d.serial)}
         <div class="row" class:sel={d.serial === active}>
@@ -641,11 +659,13 @@
     <button class="error" onclick={() => (error = "")} title="Dismiss">{error}</button>
   {/if}
 
-  <nav class="tabs">
-    {#each TABS as [id, label] (id)}
-      <button class:on={tab === id} onclick={() => openTab(id)}>{label}</button>
-    {/each}
-  </nav>
+  {#if !android}
+    <nav class="tabs">
+      {#each TABS as [id, label] (id)}
+        <button class:on={tab === id} onclick={() => openTab(id)}>{label}</button>
+      {/each}
+    </nav>
+  {/if}
 
   {#if tab === "remote"}
   <section class="remote" class:off={!ready}>
@@ -702,7 +722,9 @@
     </div>
   </section>
 
-  <footer>Keyboard: arrows · Enter = OK · Esc = back · Space = pause · +/− volume · M = mute</footer>
+  {#if !android}
+    <footer>Keyboard: arrows · Enter = OK · Esc = back · Space = pause · +/− volume · M = mute</footer>
+  {/if}
   {/if}
   {#if visited.apps}
     <div class="pane" class:gone={tab !== "apps"}>
