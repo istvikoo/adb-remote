@@ -148,6 +148,7 @@
   let refreshRun = 0;
   let refreshing = false;
   let text = $state("");
+  let debugDialog: HTMLDialogElement;
   let showDevices = $state(true);
 
   const TABS = [
@@ -716,7 +717,7 @@
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (debugDialog?.open || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return;
     const map = keyFor(e);
     if (!map) return;
     e.preventDefault();
@@ -841,7 +842,26 @@
     {@render key("⏻", KEY.power, { cls: "power", title: "Power" })}
   </header>
 
-  <Updates expanded={showDevices} />
+  <Updates expanded={showDevices} onDebug={() => debugDialog.showModal()} />
+  <dialog bind:this={debugDialog} aria-labelledby="debug-title">
+    <h3 id="debug-title">Connection diagnostics</h3>
+    <dl>
+      <dt>Active protocol</dt>
+      <dd>{remote ? "Android TV Remote v2" : adbReady ? "ADB" : "Disconnected"}</dd>
+      <dt>Device</dt><dd>{adbDevices.find(d => d.serial === active)?.model ?? remote?.host ?? active ?? "—"}</dd>
+      <dt>Serial / address</dt><dd>{active ?? "—"}</dd>
+      <dt>Saved mode</dt><dd>{configuredMode === "auto" ? "Auto" : configuredMode === "tv" ? "Remote v2" : configuredMode === "adb" ? "ADB" : "Not set"}</dd>
+      <dt>Screen</dt><dd>{mirroring ? (hasPicture ? "Streaming" : "Waiting for video") : "Off"}</dd>
+      {#if connecting}<dt>Connection</dt><dd>Connecting…</dd>{/if}
+      {#if error}<dt>Error</dt><dd>{error}</dd>{/if}
+      {#if adbError}<dt>ADB error</dt><dd>{adbError}</dd>{/if}
+    </dl>
+    <strong>ADB devices ({adbDevices.length})</strong>
+    {#each adbDevices as device}
+      <p>{device.model ?? "Android"} · {stateLabel(device.state)}<br />{device.serial}</p>
+    {/each}
+    <form method="dialog"><button class="primary">Close</button></form>
+  </dialog>
   {#if showDevices}
     <section class="panel">
       <label class="quality">
@@ -1017,6 +1037,23 @@
 </div>
 
 <style>
+  dialog {
+    width: min(360px, 80vw);
+    background: #17181d;
+    color: inherit;
+    border: 1px solid #30323b;
+    border-radius: 14px;
+    overflow-wrap: anywhere;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  dialog::backdrop { background: #0009; }
+  dialog h3 { margin: 0; }
+  dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; }
+  dialog dt { color: #adb0bc; }
+  dialog dd { margin: 0; }
+  dialog form { margin-top: 16px; justify-content: flex-end; }
+
   :global(html) {
     color-scheme: dark;
   }

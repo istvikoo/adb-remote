@@ -3,7 +3,7 @@
   import { getVersion } from "@tauri-apps/api/app";
   import { onMount } from "svelte";
 
-  let { expanded }: { expanded: boolean } = $props();
+  let { expanded, onDebug }: { expanded: boolean; onDebug: () => void } = $props();
   let checking = $state(false);
   let available = $state("");
   let status = $state("");
@@ -66,6 +66,9 @@
 
 {#if expanded || available}
   <div aria-live="polite">
+    {#if expanded}
+      <button onclick={onDebug}>Debug</button>
+    {/if}
     {#if available}
       <span>{status || `Update available · ${available}`}</span>
       <button onclick={openRelease}>Open release ↗</button>
@@ -86,6 +89,7 @@
     font-size: 12px;
     gap: 6px;
   }
+  span { flex: 1; overflow-wrap: anywhere; }
   button {
     background: none;
     border: 0;
