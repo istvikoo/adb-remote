@@ -11,7 +11,7 @@ import javax.net.ssl.*;
 import org.json.*;
 
 final class TvSocket {
-    private static final String ALIAS = "remote-v2";
+    private static final String ALIAS = "remote-v2-tls";
     private final byte[] buffer = new byte[8192];
     private SSLSocket socket;
     private String id;
@@ -37,7 +37,9 @@ final class TvSocket {
             KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
             generator.initialize(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
                 .setKeySize(2048)
-                .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
+                // Conscrypt signs pre-encoded RSA-PSS blocks via a raw RSA operation.
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
                 .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS).build());
             generator.generateKeyPair();
         }
