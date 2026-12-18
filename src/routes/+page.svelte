@@ -14,6 +14,26 @@
   import { android, androidInvoke } from "$lib/android";
   const invoke = android ? androidInvoke : desktopInvoke;
 
+  // Android fonts render some remote keys as emoji or missing glyphs.
+  const icons: Record<number, string> = {
+    [KEY.up]: "M5 15l7-7 7 7",
+    [KEY.down]: "M5 9l7 7 7-7",
+    [KEY.left]: "M15 5l-7 7 7 7",
+    [KEY.right]: "M9 5l7 7-7 7",
+    [KEY.volUp]: "M4 12h16 M12 4v16",
+    [KEY.volDown]: "M4 12h16",
+    [KEY.power]: "M12 2v10 M6 5a9 9 0 1 0 12 0",
+    [KEY.home]: "M3 10l9-8 9 8v11h-7v-7h-4v7H3z",
+    [KEY.back]: "M9 5l-6 6 6 6 M3 11h12a6 6 0 0 1 6 6v2",
+    [KEY.menu]: "M3 5h18 M3 12h18 M3 19h18",
+    [KEY.prev]: "M5 4v16 M19 4L7 12l12 8z",
+    [KEY.next]: "M19 4v16 M5 4l12 8-12 8z",
+    [KEY.rewind]: "M12 5l-10 7 10 7z M22 5l-10 7 10 7z",
+    [KEY.forward]: "M2 5l10 7-10 7z M12 5l10 7-10 7z",
+    [KEY.playPause]: "M3 5l9 7-9 7z M16 5v14 M21 5v14",
+    [KEY.del]: "M9 4h13v16H9l-7-8z M12 9l6 6 M18 9l-6 6",
+  };
+
   const SAVED_KEY = "adb-remote.saved";
 
   let devices = $state<Device[]>([]);
@@ -548,7 +568,16 @@
     onpointerup={holdEnd}
     onpointerleave={holdEnd}
     onpointercancel={holdEnd}
-  >{label}</button>
+  >
+    {#if android && icons[code]}
+      <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d={icons[code]} />
+      </svg>
+    {:else}
+      {label}
+    {/if}
+  </button>
 {/snippet}
 
 <div class="app" class:wide={mirroring}>
@@ -568,7 +597,7 @@
     {/if}
   </section>
 {/if}
-<main>
+<main class:android class:expanded={showDevices}>
   <header>
     <button class="status" onclick={() => (showDevices = !showDevices)}>
       <span class="dot" class:on={ready}></span>
@@ -1069,6 +1098,45 @@
   }
   .five .key {
     font-size: 17px;
+  }
+
+  main.android {
+    max-width: 480px;
+    padding: clamp(10px, 2vh, 20px) 16px;
+    gap: clamp(8px, 1.6vh, 16px);
+    font-size: 16px;
+  }
+  .android .status, .android .primary, .android .power {
+    min-height: 48px;
+  }
+  .android .power {
+    width: 48px;
+  }
+  .android .remote {
+    flex: 1;
+    display: grid;
+    grid-template-rows: auto repeat(5, minmax(48px, 1fr));
+    gap: inherit;
+    max-height: 780px;
+  }
+  .android .dpad {
+    width: min(76vw, clamp(176px, 36vh, 324px));
+    height: auto;
+    aspect-ratio: 1;
+    margin: 0 auto;
+  }
+  .android.expanded .dpad {
+    width: min(68vw, clamp(168px, 27vh, 260px));
+  }
+  .android .key {
+    display: grid;
+    place-items: center;
+  }
+  .android .key.small {
+    font-size: 15px;
+  }
+  .android .dpad .ok {
+    font-size: 19px;
   }
 
   .tabs {
