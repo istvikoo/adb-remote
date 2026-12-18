@@ -241,14 +241,24 @@
       return;
     }
     (async () => {
+      // A WebView can lose the release event when Android interrupts a gesture.
+      const deadline = android ? Date.now() + 5000 : Infinity;
       await press(keycode);
       if (!repeat) return;
       await sleep(350);
-      while (token === holdToken && target === active) {
+      while (token === holdToken && target === active && Date.now() < deadline) {
         await press(keycode);
         await sleep(60);
       }
     })();
+  }
+
+  function startPointer(e: PointerEvent, code: number, repeat: boolean) {
+    if (android) {
+      if (!e.isPrimary || e.button !== 0) return;
+      (e.currentTarget as HTMLButtonElement).setPointerCapture(e.pointerId);
+    }
+    holdStart(code, repeat);
   }
 
   function holdEnd() {
@@ -544,7 +554,12 @@
     loadSaved();
     if (android) {
       refresh();
-      return;
+      const events = ["pointerup", "pointercancel", "lostpointercapture", "touchend", "touchcancel", "visibilitychange"];
+      for (const event of events) document.addEventListener(event, holdEnd, true);
+      return () => {
+        holdEnd();
+        for (const event of events) document.removeEventListener(event, holdEnd, true);
+      };
     }
     loadQuality();
     loadFavorites();
@@ -564,7 +579,7 @@
     title={opts.title}
     aria-label={opts.title ?? label}
     disabled={!ready}
-    onpointerdown={() => holdStart(code, opts.repeat ?? false)}
+    onpointerdown={(e) => startPointer(e, code, opts.repeat ?? false)}
     onpointerup={holdEnd}
     onpointerleave={holdEnd}
     onpointercancel={holdEnd}
