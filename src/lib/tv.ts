@@ -44,8 +44,10 @@ export class Tv {
   private buffer: number[] = [];
   private closed = false;
   private features = 1 | 2 | 4 | 32 | 64;
-  private ime = 0;
-  private field = 0;
+  private ime?: number;
+  private field?: number;
+  private batchIme = 0;
+  private batchField = 0;
   private lastWrite = 0;
   private writes = Promise.resolve();
   constructor(
@@ -168,16 +170,20 @@ export class Tv {
       await this.send({ 9: message({ 1: decode(msg[8]).ints[1] ?? 0 }) });
     if (msg[20]) {
       const status = decode(msg[20]).nested;
-      this.ime = decode(status[1]).ints[1] ?? 0;
-      this.field = decode(status[2]).ints[1] ?? 0;
+      this.ime = decode(status[1]).ints[1] || undefined;
+      this.field = decode(status[2]).ints[1] || undefined;
+      this.batchIme = this.batchField = 0;
     }
     if (msg[21]) {
+      // Batch counters can differ from the focused editor's identifiers.
       const batch = decode(msg[21]).ints;
-      this.ime = batch[1] ?? this.ime;
-      this.field = batch[2] ?? this.field;
+      this.batchIme = batch[1] ?? 0;
+      this.batchField = batch[2] ?? 0;
     }
-    if (msg[22])
-      this.field = decode(decode(msg[22]).nested[2]).ints[1] ?? this.field;
+    if (msg[22]) {
+      const field = decode(msg[22]).nested[2];
+      if (field) this.field = decode(field).ints[1] ?? 0;
+    }
     return !!msg[40];
   }
 
@@ -195,6 +201,6 @@ export class Tv {
       1: 1,
       2: message({ 1: value.length, 2: value.length, 3: value }),
     });
-    return this.send({ 21: message({ 1: this.ime, 2: this.field, 3: edit }) });
+    return this.send({ 21: message({ 1: this.ime ?? this.batchIme, 2: this.field ?? this.batchField, 3: edit }) });
   }
 }

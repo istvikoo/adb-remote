@@ -99,3 +99,23 @@ test("active control survives missing idle pings and still times out when idle",
   assert.deepEqual(writes.at(-1), [4, 74, 2, 8, 7]);
   assert.equal(reads, 2);
 });
+
+test("Mi TV batch edits do not overwrite focused editor counters", async () => {
+  storage.set("tv-key:mi", JSON.stringify(keys.server));
+  const reads = [
+    // Editor (45, 28), then batch (1, 0), followed by RemoteStart.
+    [11, 162, 1, 8, 10, 2, 8, 45, 18, 2, 8, 28,
+      7, 170, 1, 4, 8, 1, 16, 0, 3, 194, 2, 0],
+  ];
+  let sent;
+  const client = new Tv("mi", async (_, { op, data }) => {
+    if (op === "control") return keys;
+    if (op === "read") return reads.shift();
+    if (op === "write") sent = data;
+  });
+  await client.connect();
+  await client.text("Їжак");
+  assert.deepEqual(sent.slice(4, 8), [8, 45, 16, 28]);
+  assert.ok(Buffer.from(sent).includes("Їжак"));
+  await client.close();
+});
