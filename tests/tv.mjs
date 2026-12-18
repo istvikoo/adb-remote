@@ -77,3 +77,25 @@ test("reject incorrect PIN before sending secret", async () => {
   );
   assert.equal(storage.has("tv-key:new"), false);
 });
+
+test("active control survives missing idle pings and still times out when idle", async (t) => {
+  let now = 100000;
+  t.mock.method(Date, "now", () => now);
+  const writes = [];
+  let reads = 0;
+  const client = new Tv("active", async (_, { op, data }) => {
+    if (op === "write") writes.push(data);
+    if (op !== "read") return;
+    if (++reads === 1) {
+      now += 18000;
+      await client.key(22);
+      now += 3000;
+      return [4, 66, 2, 8, 7];
+    }
+    now += 21000;
+    return [];
+  });
+  await assert.rejects(client.listen(), /timed out/);
+  assert.deepEqual(writes.at(-1), [4, 74, 2, 8, 7]);
+  assert.equal(reads, 2);
+});

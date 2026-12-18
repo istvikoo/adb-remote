@@ -3,6 +3,7 @@ import { invoke } from "./android";
 
 type Keys = { client: number[]; server: number[] };
 type Field = number | string | Uint8Array;
+const IDLE_TIMEOUT = 20_000;
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Field numbers follow androidtvremote2's polo.proto and remotemessage.proto.
@@ -45,6 +46,7 @@ export class Tv {
   private features = 1 | 2 | 4 | 32 | 64;
   private ime = 0;
   private field = 0;
+  private lastWrite = 0;
   private writes = Promise.resolve();
   constructor(
     readonly host: string,
@@ -68,15 +70,21 @@ export class Tv {
 
   private send(fields: Record<number, Field>) {
     const frame = protobuf.Writer.create().bytes(message(fields)).finish();
-    this.writes = this.writes.then(() =>
-      this.call<void>("write", Array.from(frame)),
-    );
+    this.writes = this.writes.then(async () => {
+      await this.call<void>("write", Array.from(frame));
+      this.lastWrite = Date.now();
+    });
     return this.writes;
   }
 
   private async receive(timeout = 5000) {
     const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
+    // The TV suppresses idle pings while receiving commands. Only extend
+    // the control listener timeout, never pairing or startup deadlines.
+    while (
+      Date.now() < deadline ||
+      (timeout === IDLE_TIMEOUT && Date.now() - this.lastWrite < timeout)
+    ) {
       let size = 0;
       for (let i = 0; i < this.buffer.length; i++) {
         if (i >= 3) throw Error("Invalid TV frame");
@@ -174,7 +182,7 @@ export class Tv {
   }
 
   async listen() {
-    while (!this.closed) await this.handle(20000);
+    while (!this.closed) await this.handle(IDLE_TIMEOUT);
   }
 
   key(code: number, direction = 3) {
