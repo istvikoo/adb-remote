@@ -24,6 +24,8 @@ public class MainActivity extends Activity {
     private Socket socket;
     private AdbStream shell;
     private String serial;
+    private AdbCrypto crypto;
+    private volatile Mirror mirror;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -57,7 +59,7 @@ public class MainActivity extends Activity {
                 if (!mainFrame) return;
                 String data = message.getData();
                 worker.execute(() -> {
-                    String result = handle(data);
+                    String result = handle(data, reply);
                     runOnUiThread(() -> {
                         if (web != null) reply.postMessage(result);
                     });
@@ -66,12 +68,12 @@ public class MainActivity extends Activity {
         web.loadUrl(ORIGIN + "/");
     }
 
-    private String handle(String data) {
+    private String handle(String data, androidx.webkit.JavaScriptReplyProxy reply) {
         JSONObject response = new JSONObject();
         try {
             JSONObject request = new JSONObject(data);
             response.put("id", request.getInt("id"));
-            response.put("value", execute(request));
+            response.put("value", execute(request, reply));
         } catch (Exception e) {
             if (!(e instanceof IllegalArgumentException)) disconnect();
             try {
@@ -83,7 +85,7 @@ public class MainActivity extends Activity {
         return response.toString();
     }
 
-    private Object execute(JSONObject request) throws Exception {
+    private Object execute(JSONObject request, androidx.webkit.JavaScriptReplyProxy reply) throws Exception {
         String command = request.getString("command");
         if (command.equals("list_devices")) {
             JSONArray devices = new JSONArray();
@@ -103,7 +105,6 @@ public class MainActivity extends Activity {
             File privateKey = new File(getNoBackupFilesDir(), "adbkey");
             File publicKey = new File(getNoBackupFilesDir(), "adbkey.pub");
             AdbBase64 encoder = Base64.getEncoder()::encodeToString;
-            AdbCrypto crypto;
             if (privateKey.exists() && publicKey.exists()) {
                 crypto = AdbCrypto.loadAdbKeyPair(encoder, privateKey, publicKey);
             } else {
@@ -124,10 +125,38 @@ public class MainActivity extends Activity {
             serial = parts[0] + ":" + port;
             return serial;
         }
+        if (command.equals("stop_mirror")) {
+            stopMirror();
+            return null;
+        }
         if (serial == null || !serial.equals(request.getString("serial")))
             throw new IllegalArgumentException("Device disconnected");
         if (command.equals("disconnect")) {
             disconnect();
+            return null;
+        }
+        if (command.equals("start_mirror")) {
+            stopMirror();
+            int run = request.getInt("run");
+            Mirror current = new Mirror();
+            mirror = current;
+            SocketAddress address = socket.getRemoteSocketAddress();
+            AdbCrypto key = crypto;
+            new Thread(() -> {
+                java.util.function.Consumer<byte[]> send = bytes -> {
+                    String packet = run + ":" + Base64.getEncoder().encodeToString(bytes);
+                    runOnUiThread(() -> {
+                        if (web != null && mirror == current) reply.postMessage(packet);
+                    });
+                };
+                try {
+                    current.stream(address, key, getAssets(), timer, send);
+                } catch (Exception e) {
+                    byte[] message = (" Video stopped: " + e.getMessage()).getBytes(UTF_8);
+                    message[0] = (byte)255;
+                    send.accept(message);
+                }
+            }, "scrcpy").start();
             return null;
         }
         String input;
@@ -162,7 +191,14 @@ public class MainActivity extends Activity {
         }, 10, TimeUnit.SECONDS);
     }
 
+    private void stopMirror() {
+        Mirror current = mirror;
+        mirror = null;
+        if (current != null) current.close();
+    }
+
     private void disconnect() {
+        stopMirror();
         if (socket != null) {
             try { socket.close(); } catch (IOException ignored) {}
         }

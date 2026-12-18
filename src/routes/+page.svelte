@@ -233,7 +233,7 @@
     releaseHeld();
     const target = active;
     const token = ++holdToken;
-    if (mirroring && hasPicture && mirrorSerial && mirrorSerial === active) {
+    if (!android && mirroring && hasPicture && mirrorSerial && mirrorSerial === active) {
       // Screen view is on: send a real key-down now and key-up on release, with
       // repeat events in between like a hardware remote, so long presses work.
       const serial = mirrorSerial;
@@ -396,7 +396,7 @@
 
   function onVideoMessage(raw: unknown, run: number) {
     if (run !== mirrorRun) return;
-    const u8 = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw as ArrayLike<number>);
+    const u8 = raw instanceof Uint8Array ? raw : raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw as ArrayLike<number>);
     if (!u8.length) return;
     const type = u8[0];
     if (type === MSG.config) {
@@ -434,8 +434,13 @@
     hasPicture = false;
     mirrorSerial = serial;
     error = "";
-    await resizeWindow(1180);
     try {
+      if (android) {
+        showDevices = false;
+        await invoke("start_mirror", { serial, run });
+        return;
+      }
+      await resizeWindow(1180);
       const channel = new Channel<unknown>();
       channel.onmessage = (m) => onVideoMessage(m, run);
       const q = QUALITY[quality];
@@ -478,7 +483,7 @@
         error = String(e);
       }
     }
-    if (!keepWindow) await resizeWindow(380);
+    if (!android && !keepWindow) await resizeWindow(380);
   }
 
   $effect(() => {
@@ -577,10 +582,19 @@
     loadSaved();
     if (android) {
       refresh();
+      const video = (event: Event) => {
+        const { run, bytes } = (event as CustomEvent<{ run: number; bytes: Uint8Array }>).detail;
+        onVideoMessage(bytes, run);
+      };
+      const stopHidden = () => { if (document.hidden) stopMirror(); };
+      window.addEventListener("android-video", video);
+      document.addEventListener("visibilitychange", stopHidden);
       const events = ["pointerup", "pointercancel", "lostpointercapture", "touchend", "touchcancel", "visibilitychange"];
       for (const event of events) document.addEventListener(event, holdEnd, true);
       return () => {
         holdEnd();
+        window.removeEventListener("android-video", video);
+        document.removeEventListener("visibilitychange", stopHidden);
         clearTimeout(feedbackTimer);
         for (const event of events) document.removeEventListener(event, holdEnd, true);
       };
@@ -622,7 +636,7 @@
   </button>
 {/snippet}
 
-<div class="app" class:wide={mirroring}>
+<div class="app" class:wide={mirroring && !android} class:streaming={mirroring && android}>
 {#if mirroring}
   <section class="screen">
     <canvas
@@ -652,15 +666,13 @@
       </span>
       <span class="chev">{showDevices ? "▴" : "▾"}</span>
     </button>
-    {#if !android}
-      <button
-        class="view"
-        class:on={mirroring}
-        disabled={!ready || mirrorBusy}
-        title={mirroring ? "Turn off screen view" : "Show the device screen"}
-        onclick={() => (mirroring ? stopMirror() : startMirror())}
-      >Screen</button>
-    {/if}
+    <button
+      class="view"
+      class:on={mirroring}
+      disabled={!ready || mirrorBusy}
+      title={mirroring ? "Turn off screen view" : "Show the device screen"}
+      onclick={() => (mirroring ? stopMirror() : startMirror())}
+    >{android && mirroring ? "Stop" : "Screen"}</button>
     {@render key("⏻", KEY.power, { cls: "power", title: "Power" })}
   </header>
 
@@ -783,7 +795,7 @@
         sendText();
       }}
     >
-      <input bind:value={text} placeholder={mirroring ? "Text" : "Text (Latin only)"} disabled={!ready} autocomplete="off" spellcheck="false" />
+      <input bind:value={text} placeholder={!android && mirroring ? "Text" : "Text (Latin only)"} disabled={!ready} autocomplete="off" spellcheck="false" />
       <button class="primary" disabled={!ready || !text}>Send</button>
     </form>
     <div class="grid three">
@@ -857,6 +869,35 @@
   .screen canvas.hidden {
     visibility: hidden;
     position: absolute;
+  }
+  .streaming .screen {
+    height: min(56.25vw, 35vh);
+  }
+  .streaming canvas {
+    pointer-events: none;
+    max-height: 100%;
+  }
+  .streaming main.android {
+    min-height: calc(100vh - min(56.25vw, 35vh));
+    padding-block: 8px;
+    gap: 8px;
+  }
+  .streaming .android .dpad {
+    width: clamp(168px, 24vh, 240px);
+  }
+  @media (orientation: landscape) {
+    .streaming {
+      display: grid;
+      grid-template-columns: 1fr min(39vw, 360px);
+    }
+    .streaming .screen, .streaming main.android {
+      height: 100vh;
+      min-height: 0;
+      overflow-y: auto;
+    }
+    .streaming main.android {
+      width: 100%;
+    }
   }
   .wait {
     opacity: 0.6;

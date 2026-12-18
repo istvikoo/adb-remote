@@ -10,6 +10,13 @@ const pending = new Map<number, (response: { value: unknown; error?: string }) =
 
 if (bridge) {
   bridge.onmessage = ({ data }) => {
+    if (!data.startsWith("{")) {
+      const split = data.indexOf(":");
+      const run = Number(data.slice(0, split));
+      const bytes = Uint8Array.from(atob(data.slice(split + 1)), (c) => c.charCodeAt(0));
+      window.dispatchEvent(new CustomEvent("android-video", { detail: { run, bytes } }));
+      return;
+    }
     const response = JSON.parse(data);
     pending.get(response.id)?.(response);
     pending.delete(response.id);

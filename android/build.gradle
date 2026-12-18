@@ -12,6 +12,7 @@ android {
     // Keep SvelteKit’s _app directory in the APK.
     androidResources { ignoreAssetsPattern "!.svn:!.git:.*:!CVS:!thumbs.db:!picasa.ini:!*~" }
     sourceSets.main.assets.srcDir '../build'
+    sourceSets.main.assets.srcDir '../src-tauri/resources'
 }
 
 dependencies {
