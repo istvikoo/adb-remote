@@ -350,7 +350,7 @@ pub struct Mirror {
     control: TcpStream,
     /// Черга повідомлень керування: один потік пише їх у сокет по порядку,
     /// тож відправники ніколи не блокуються на мережі.
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::SyncSender<Vec<u8>>,
     alive: Arc<AtomicBool>,
 }
 
@@ -394,7 +394,7 @@ impl Mirror {
         // але сокет треба вичитувати.
         drain(sockets.control_reader, Arc::new(AtomicBool::new(true)), None);
 
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(128);
         let mut writer = sockets.control_writer;
         let writer_flag = alive.clone();
         std::thread::spawn(move || {
@@ -445,8 +445,8 @@ impl Mirror {
     /// Ставить повідомлення керування в чергу; не блокується.
     pub fn send(&self, msg: Vec<u8>) -> Result<()> {
         self.tx
-            .send(msg)
-            .map_err(|_| "The control channel was interrupted".to_string())
+            .try_send(msg)
+            .map_err(|e| format!("Control channel error: {e}"))
     }
 }
 
@@ -494,9 +494,9 @@ impl Mirrors {
             return Ok(false);
         }
         for m in msgs {
-            if mirror.send(m).is_err() {
+            if let Err(e) = mirror.send(m) {
                 map.remove(serial);
-                return Ok(false);
+                return Err(e);
             }
         }
         Ok(true)
@@ -645,7 +645,7 @@ mod tests {
     #[ignore]
     fn live_mirror() {
         let serial = std::env::var("ADB_REMOTE_TEST_SERIAL").expect("вкажіть ADB_REMOTE_TEST_SERIAL");
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(128);
         let opts = MirrorOptions { max_size: 1280, bit_rate: 4_000_000, max_fps: 30 };
         let started = std::time::Instant::now();
         let mirror = Mirror::start(&serial, &opts, move |m| tx.send(m).is_ok()).expect("трансляція має стартувати");

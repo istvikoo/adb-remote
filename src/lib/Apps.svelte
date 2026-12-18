@@ -5,11 +5,13 @@
   import { onMount } from "svelte";
 
   let {
+    active,
     serial,
     ready,
     favorites,
     onToggleFavorite,
   }: {
+    active: boolean;
     serial: string | null;
     ready: boolean;
     favorites: string[];
@@ -32,11 +34,12 @@
   const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p;
   const mb = (b: number) => (b / 1048576).toFixed(1);
 
+  const favoriteSet = $derived(new Set(favorites));
   const visible = $derived.by(() => {
     const f = filter.trim().toLowerCase();
     const list = f ? apps.filter((a) => a.toLowerCase().includes(f)) : apps;
     // Favorites first, then alphabetical (the backend already sorts).
-    return [...list.filter((a) => favorites.includes(a)), ...list.filter((a) => !favorites.includes(a))];
+    return [...list.filter((a) => favoriteSet.has(a)), ...list.filter((a) => !favoriteSet.has(a))];
   });
 
   async function load(target: string, all: boolean) {
@@ -93,11 +96,11 @@
       }
     }
     installing = null;
-    if (failed.length) message = failed.join("\n");
     if (done.length) {
       notice = done.length === 1 ? `Installed ${done[0]}` : `Installed ${done.length} apps`;
       if (serial === target) load(target, showAll);
     }
+    if (failed.length) message = failed.join("\n");
   }
 
   async function pickApk() {
@@ -115,12 +118,12 @@
     getCurrentWebview()
       .onDragDropEvent((event) => {
         const p = event.payload;
-        if (p.type === "enter") dragOver = ready && !installing && p.paths.some((x) => x.toLowerCase().endsWith(".apk"));
+        if (p.type === "enter") dragOver = active && ready && !installing && p.paths.some((x) => x.toLowerCase().endsWith(".apk"));
         else if (p.type === "leave") dragOver = false;
         else if (p.type === "drop") {
           const wanted = dragOver;
           dragOver = false;
-          if (wanted) install(p.paths);
+          if (wanted && active) install(p.paths);
         }
       })
       .then((fn) => (disposed ? fn() : (unlisten = fn)));
@@ -194,7 +197,7 @@
       <p class="hint">{apps.length ? "Nothing matches the filter." : "No apps found."}</p>
     {/if}
     {#each visible as pkg (pkg)}
-      {@const fav = favorites.includes(pkg)}
+      {@const fav = favoriteSet.has(pkg)}
       <div class="row">
         <button
           class="star"

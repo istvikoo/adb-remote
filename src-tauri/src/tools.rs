@@ -18,8 +18,8 @@ fn run(serial: &str, cmd: &str) -> Result<String> {
     let never = AtomicBool::new(false);
     let result = adb::shell_output(serial, cmd, TIMEOUT, &never)?;
     match result.note {
-        Some(note) if result.output.trim().is_empty() => Err(format!("The device did not answer ({note})")),
-        _ => Ok(result.output),
+        Some(note) => Err(format!("Command did not finish ({note})")),
+        None => Ok(result.output),
     }
 }
 
@@ -130,15 +130,15 @@ pub fn install_apk(serial: &str, path: &Path, mut progress: impl FnMut(u64, u64)
     let remote = format!("/data/local/tmp/adb-remote-{nonce}.apk");
 
     progress(0, total);
-    adb::push_stream(serial, &mut file, &remote, |sent| progress(sent, total))?;
-
-    let never = AtomicBool::new(false);
-    let result = adb::shell_output(
-        serial,
-        &format!("pm install -r -t {} 2>&1", sh_quote(&remote)),
-        INSTALL_TIMEOUT,
-        &never,
-    );
+    let result = adb::push_stream(serial, &mut file, &remote, |sent| progress(sent, total))
+        .and_then(|_| {
+            adb::shell_output(
+                serial,
+                &format!("pm install -r -t {} 2>&1", sh_quote(&remote)),
+                INSTALL_TIMEOUT,
+                &AtomicBool::new(false),
+            )
+        });
     let _ = run(serial, &format!("rm -f {}", sh_quote(&remote)));
     let result = result?;
     if let Some(note) = result.note {

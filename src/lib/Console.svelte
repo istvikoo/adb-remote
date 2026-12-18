@@ -4,7 +4,7 @@
 
   let { serial, ready }: { serial: string | null; ready: boolean } = $props();
 
-  type Entry = { id: number; cmd: string; output: string; note: string | null; failed: boolean; pending: boolean };
+  type Entry = { serial: string; id: number; cmd: string; output: string; note: string | null; failed: boolean; pending: boolean };
   type ExecResult = { output: string; note: string | null };
 
   const HISTORY_KEY = "adb-remote.console.history";
@@ -56,7 +56,7 @@
     command = "";
 
     const id = nextId++;
-    entries = [...entries, { id, cmd, output: "", note: null, failed: false, pending: true }].slice(-MAX_ENTRIES);
+    entries = [...entries, { serial, id, cmd, output: "", note: null, failed: false, pending: true }].slice(-MAX_ENTRIES);
     running = true;
     scrollDown();
 
@@ -107,7 +107,7 @@
     {#each entries as en (en.id)}
       <div class="entry">
         <div class="cmd">
-          <span>$ {en.cmd}</span>
+          <span>{en.serial} $ {en.cmd}</span>
           <button title={saved.includes(en.cmd) ? "Remove from saved" : "Save command"} onclick={() => toggleSaved(en.cmd)}>
             {saved.includes(en.cmd) ? "★" : "☆"}
           </button>

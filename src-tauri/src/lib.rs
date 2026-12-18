@@ -125,10 +125,9 @@ fn mirror_touch(
     width: u16,
     height: u16,
     mirrors: State<'_, Mirrors>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     mirrors
         .try_send(&serial, vec![scrcpy::finger_touch(action, x, y, width, height)])
-        .map(|_| ())
 }
 
 #[tauri::command]
@@ -142,10 +141,9 @@ fn mirror_scroll(
     dx: f32,
     dy: f32,
     mirrors: State<'_, Mirrors>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     mirrors
         .try_send(&serial, vec![scrcpy::msg_scroll(x, y, width, height, dx, dy, 0)])
-        .map(|_| ())
 }
 
 /// Натискання або відпускання клавіші через канал scrcpy (для справжнього

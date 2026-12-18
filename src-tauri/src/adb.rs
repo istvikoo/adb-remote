@@ -237,7 +237,12 @@ pub fn text_command(text: &str) -> Result<String> {
                 .into(),
         );
     }
-    let escaped = text.replace(' ', "%s").replace('\'', r"'\''");
+    // Android interprets %s as a space even inside quoted text.
+    let escaped = text
+        .split("%s")
+        .map(|part| part.replace(' ', "%s").replace('\'', r"'\''"))
+        .collect::<Vec<_>>()
+        .join("%' && input text 's");
     Ok(format!("input text '{escaped}'"))
 }
 
@@ -524,6 +529,7 @@ mod tests {
         assert_eq!(text_command("hello world").unwrap(), "input text 'hello%sworld'");
         assert_eq!(text_command("it's").unwrap(), r"input text 'it'\''s'");
         assert_eq!(text_command("$(reboot);`x`").unwrap(), "input text '$(reboot);`x`'");
+        assert_eq!(text_command("a %s b").unwrap(), "input text 'a%s%' && input text 's%sb'");
         assert!(text_command("привіт").is_err());
         assert!(text_command("a\nb").is_err());
         assert!(text_command("").is_err());

@@ -8,34 +8,7 @@
 
   type Device = { serial: string; state: string; model: string | null };
 
-  const KEY = {
-    up: 19, down: 20, left: 21, right: 22, ok: 23,
-    back: 4, home: 3, menu: 82, power: 26,
-    volUp: 24, volDown: 25, mute: 164,
-    playPause: 85, rewind: 89, forward: 90, prev: 88, next: 87,
-    del: 67, enter: 66, settings: 176,
-  } as const;
-
-  /** PC keys -> Android keycodes. true = repeat while held. */
-  const KEYBOARD: Record<string, [number, boolean]> = {
-    ArrowUp: [KEY.up, true],
-    ArrowDown: [KEY.down, true],
-    ArrowLeft: [KEY.left, true],
-    ArrowRight: [KEY.right, true],
-    Enter: [KEY.ok, false],
-    Escape: [KEY.back, false],
-    Backspace: [KEY.del, true],
-    Home: [KEY.home, false],
-    " ": [KEY.playPause, false],
-    "+": [KEY.volUp, true],
-    "=": [KEY.volUp, true],
-    "-": [KEY.volDown, true],
-  };
-  /** Letter shortcuts are matched by physical key so they work in any layout. */
-  const KEYBOARD_BY_CODE: Record<string, [number, boolean]> = {
-    KeyM: [KEY.mute, false],
-  };
-  const keyFor = (e: KeyboardEvent) => KEYBOARD[e.key] ?? KEYBOARD_BY_CODE[e.code];
+  import { KEY, keyFor } from "$lib/keys";
 
   const SAVED_KEY = "adb-remote.saved";
 
@@ -47,6 +20,7 @@
   let error = $state("");
   /** adb itself is unavailable; set and cleared by the device poll. */
   let adbError = $state("");
+  let refreshRun = 0;
   let refreshing = false;
   let text = $state("");
   let showDevices = $state(true);
@@ -146,18 +120,20 @@
   }
 
   async function refresh() {
-    if (refreshing) return;
+    const run = ++refreshRun;
     refreshing = true;
     try {
-      devices = await invoke<Device[]>("list_devices");
+      const list = await invoke<Device[]>("list_devices");
+      if (run !== refreshRun) return;
+      devices = list;
       adbError = "";
       if (!devices.some((d) => d.serial === active && d.state === "device")) {
         active = devices.find((d) => d.state === "device")?.serial ?? null;
       }
     } catch (e) {
-      adbError = String(e);
+      if (run === refreshRun) adbError = String(e);
     } finally {
-      refreshing = false;
+      if (run === refreshRun) refreshing = false;
     }
   }
 
@@ -220,6 +196,7 @@
   function holdStart(keycode: number, repeat: boolean) {
     if (!ready) return;
     releaseHeld();
+    const target = active;
     const token = ++holdToken;
     if (mirroring && hasPicture && mirrorSerial && mirrorSerial === active) {
       // Screen view is on: send a real key-down now and key-up on release, with
@@ -240,7 +217,7 @@
       await press(keycode);
       if (!repeat) return;
       await sleep(350);
-      while (token === holdToken) {
+      while (token === holdToken && target === active) {
         await press(keycode);
         await sleep(60);
       }
@@ -254,9 +231,11 @@
 
   async function sendText() {
     if (!active || !text) return;
+    const sent = text;
+    const serial = active;
     try {
-      await invoke("send_text", { serial: active, text });
-      text = "";
+      await invoke("send_text", { serial, text: sent });
+      if (text === sent && active === serial) text = "";
     } catch (e) {
       error = String(e);
     }
@@ -329,9 +308,13 @@
       stopMirror();
       return;
     }
+    let lastPaint = -Infinity;
     decoder = new VideoDecoder({
       output: (frame) => {
-        if (run === mirrorRun && canvas) {
+        // Decode all reference frames, but skip painting while behind.
+        const now = performance.now();
+        if (run === mirrorRun && canvas && decoder && (decoder.decodeQueueSize <= 2 || now - lastPaint >= 100)) {
+          lastPaint = now;
           if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
             canvas.width = frame.displayWidth;
             canvas.height = frame.displayHeight;
@@ -417,18 +400,22 @@
 
   async function stopMirror(keepWindow = false) {
     if (!mirroring) return;
+    holdEnd();
+    cancelAnimationFrame(moveFrame);
     mirrorRun++;
     mirroring = false;
     hasPicture = false;
     pointerDown = false;
-    heldKey = null;
     closeDecoder();
     const serial = mirrorSerial;
     mirrorSerial = null;
     if (serial) {
       try {
+        await inputChain;
         await invoke("stop_mirror", { serial });
-      } catch {}
+      } catch (e) {
+        error = String(e);
+      }
     }
     if (!keepWindow) await resizeWindow(380);
   }
@@ -442,7 +429,17 @@
    *  release can never overtake its press. */
   let inputChain: Promise<unknown> = Promise.resolve();
   function sendInput(cmd: string, args: Record<string, unknown>) {
-    inputChain = inputChain.then(() => invoke(cmd, args)).catch(() => {});
+    const run = mirrorRun;
+    inputChain = inputChain.then(async () => {
+      // Let pending releases reach the old session before closing it.
+      if (run !== mirrorRun && args.action !== 1) return;
+      const sent = await invoke<boolean>(cmd, args);
+      if (!sent) throw new Error("The control channel was interrupted");
+    }).catch((e) => {
+      if (run !== mirrorRun) return;
+      error = String(e);
+      stopMirror();
+    });
   }
 
   function touch(e: PointerEvent, action: number) {
@@ -467,12 +464,16 @@
     touch(e, 0);
   }
 
+  let moveFrame = 0;
   function onScreenMove(e: PointerEvent) {
-    if (pointerDown) touch(e, 2);
+    if (!pointerDown) return;
+    cancelAnimationFrame(moveFrame);
+    moveFrame = requestAnimationFrame(() => touch(e, 2));
   }
 
   function onScreenUp(e: PointerEvent) {
     if (!pointerDown) return;
+    cancelAnimationFrame(moveFrame);
     pointerDown = false;
     touch(e, 1);
   }
@@ -518,7 +519,7 @@
     // After a page reload the backend may still be streaming to nobody.
     invoke("stop_all_mirrors").catch(() => {});
     refresh();
-    const timer = setInterval(refresh, 3000);
+    const timer = setInterval(() => { if (!refreshing) refresh(); }, 3000);
     return () => clearInterval(timer);
   });
 </script>
@@ -703,7 +704,7 @@
   {/if}
   {#if visited.apps}
     <div class="pane" class:gone={tab !== "apps"}>
-      <Apps serial={active} {ready} {favorites} onToggleFavorite={toggleFavorite} />
+      <Apps active={tab === "apps"} serial={active} {ready} {favorites} onToggleFavorite={toggleFavorite} />
     </div>
   {/if}
   {#if visited.console}
