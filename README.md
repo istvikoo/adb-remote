@@ -1,6 +1,6 @@
 # ADB Remote
 
-A desktop remote control for Android TV boxes, projectors and other Android devices, driven over ADB. It can also show the device screen live and control it with low latency using an embedded [scrcpy](https://github.com/Genymobile/scrcpy) server.
+A desktop and Android remote for Android TV boxes, projectors and other Android devices. It can also show the device screen live and control it with low latency using an embedded [scrcpy](https://github.com/Genymobile/scrcpy) server.
 
 Built with Tauri 2 (Rust) and SvelteKit (TypeScript).
 
@@ -16,13 +16,21 @@ Built with Tauri 2 (Rust) and SvelteKit (TypeScript).
 - ADB console: run shell commands on the device, with history and saved commands (a command is stopped after 15 seconds)
 - Tools: device details (model, Android version, IP, resolution, storage), sleep, wake, reboot, and opening a link on the device
 
-While the screen view is on, key presses go through the scrcpy control channel as real press and release events (so holding a button works like on a hardware remote) and are near-instant, and non-Latin text is typed via the device clipboard. With the screen view off, keys are sent with `input keyevent` over a persistent shell, which is slower on weak devices and limited to ASCII text.
+## Control modes
+
+Enter the TV’s IPv4 address and choose a mode. Saved devices remember the choice by IP. Select a different mode before tapping a saved address to override it.
+
+- **Auto** tries Remote v2 first and falls back to classic ADB if unavailable. After a dropped connection it tries Remote v2 once more before falling back.
+- **Android TV Remote v2** uses Android TV Remote Service over TLS (TCP 6467 for pairing and 6466 for control). Enter the six hexadecimal characters displayed on the TV. The app remembers the TV key. If the TV is reset, re-enter its IP and select **Pair again**. Keys and text work without debugging. Text requires a compatible focused input field.
+- **ADB (classic)** keeps the original control path. With Remote v2 active, choose **Connect ADB for screen & tools** to add screen mirroring, app management and shell access.
+
+In classic mode, while the screen view is on, key presses go through the scrcpy control channel as real press and release events (so holding a button works like on a hardware remote) and are near-instant, and non-Latin text is typed via the device clipboard. With the screen view off, keys are sent with `input keyevent` over a persistent shell, which is slower on weak devices and limited to ASCII text.
 
 ## Updates
 
 ADB Remote checks GitHub Releases at startup. Expand the device menu and select **Check for updates** to retry manually. When a newer stable version is available, select **Open release** to download the installer in your browser. Installation is manual.
 
-## Requirements
+## Requirements for ADB features
 
 - macOS 13.3 or later (Apple Silicon or Intel), or Windows 10/11 (x64)
 - On macOS: `adb` installed on the computer, for example `brew install android-platform-tools`. The Windows installer includes `adb`.
@@ -57,6 +65,7 @@ Tests:
 
 ```bash
 npm run check
+node --test tests/tv.mjs
 cd src-tauri && cargo test
 ```
 
