@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { android, invoke } from "$lib/android";
   import { getVersion } from "@tauri-apps/api/app";
   import { onMount } from "svelte";
 
@@ -15,11 +15,32 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch("https://api.github.com/repos/istvikoo/adb-remote/releases/latest", {
+      const releases = "https://api.github.com/repos/istvikoo/adb-remote/releases";
+      const response = await fetch(android ? releases : releases + "/latest", {
         signal: controller.signal,
         cache: "no-cache",
       });
       if (!response.ok) throw new Error(String(response.status));
+      if (android) {
+        const version = await invoke<string>("android_version");
+        const current = version.split(".").map(Number);
+        available = "";
+        type Release = { draft: boolean; prerelease: boolean; tag_name: string; assets: { name: string }[] };
+        const list: Release[] = await response.json();
+        for (const release of list) {
+          if (release.draft || release.prerelease || !release.assets.some((a) => /\.apk$/i.test(a.name))) continue;
+          const tag = release.tag_name;
+          if (!/^(?:android-)?v?\d+\.\d+(?:\.\d+)?$/.test(tag)) continue;
+          const parts = tag.replace(/^(?:android-)?v?/, "").split(".").map(Number);
+          const delta = parts.map((n, i) => n - (current[i] ?? 0));
+          if ((delta.find((n) => n !== 0) ?? 0) > 0) {
+            available = tag;
+            break;
+          }
+        }
+        if (manual && !available) status = "No newer APK · v" + version;
+        return;
+      }
       const { tag_name: tag } = await response.json();
       available = (await invoke<boolean>("has_update", { tag })) ? tag : "";
       if (manual && !available) status = `Up to date · v${await getVersion()}`;
@@ -33,7 +54,7 @@
 
   async function openRelease() {
     try {
-      await invoke("open_release");
+      await invoke("open_release", android ? { tag: available } : {});
       status = "";
     } catch {
       status = "Could not open browser";

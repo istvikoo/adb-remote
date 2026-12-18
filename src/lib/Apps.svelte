@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { invoke, Channel } from "@tauri-apps/api/core";
+  import { android, invoke } from "$lib/android";
+  import { Channel } from "@tauri-apps/api/core";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
   import { onMount } from "svelte";
@@ -113,6 +114,7 @@
   }
 
   onMount(() => {
+    if (android) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
     getCurrentWebview()
@@ -159,9 +161,11 @@
       <input type="checkbox" bind:checked={showAll} disabled={!ready} />
       Show system apps
     </label>
-    <button class="plain" disabled={!ready || installing !== null} onclick={pickApk} title="Or drop .apk files onto the window">
-      Install APK…
-    </button>
+    {#if !android}
+      <button class="plain" disabled={!ready || installing !== null} onclick={pickApk} title="Or drop .apk files onto the window">
+        Install APK…
+      </button>
+    {/if}
   </div>
 
   {#if installing}
@@ -321,6 +325,17 @@
   }
   .plain:not(:disabled):hover {
     background: #2b2f38;
+  }
+  :global(.android) .list {
+    max-height: 56vh;
+  }
+  :global(.android) .row button {
+    min-width: 38px;
+    min-height: 40px;
+  }
+  :global(.android) .row .name {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .list {
     flex: 1;

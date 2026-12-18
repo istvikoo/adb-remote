@@ -1,3 +1,5 @@
+import { invoke as desktopInvoke } from "@tauri-apps/api/core";
+
 type Bridge = {
   postMessage(message: string): void;
   onmessage: (event: MessageEvent<string>) => void;
@@ -23,10 +25,12 @@ if (bridge) {
   };
 }
 
-export function androidInvoke<T>(command: string, args = {}): Promise<T> {
+function androidInvoke<T>(command: string, args = {}): Promise<T> {
   return new Promise((resolve, reject) => {
     if (!bridge) return reject("Android bridge unavailable");
     bridge.postMessage(JSON.stringify({ id: ++id, command, ...args }));
     pending.set(id, ({ value, error }) => error ? reject(error) : resolve(value as T));
   });
 }
+
+export const invoke = android ? androidInvoke : desktopInvoke;

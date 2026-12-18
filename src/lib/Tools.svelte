@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { android, invoke } from "$lib/android";
 
   let {
     serial,
     ready,
     onKey,
+    onReboot,
   }: {
     serial: string | null;
     ready: boolean;
     /** Sends a single key press through the remote's normal path. */
     onKey: (keycode: number) => void;
+    onReboot: () => void;
   } = $props();
 
   type DeviceInfo = {
@@ -69,6 +71,7 @@
   }
 
   $effect(() => {
+    confirmReboot = false;
     if (ready && serial) {
       load(serial);
     } else {
@@ -110,6 +113,7 @@
     try {
       await invoke("reboot_device", { serial });
       notice = "Reboot command sent";
+      if (android) onReboot();
     } catch (e) {
       message = String(e);
     }

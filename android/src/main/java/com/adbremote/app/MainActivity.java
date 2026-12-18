@@ -23,6 +23,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private Socket socket;
     private AdbStream shell;
+    private AdbConnection connection;
     private String serial;
     private AdbCrypto crypto;
     private volatile Mirror mirror;
@@ -49,6 +50,7 @@ public class MainActivity extends Activity {
 
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 android.net.Uri uri = request.getUrl();
+                if (uri.toString().equals("https://api.github.com/repos/istvikoo/adb-remote/releases")) return null;
                 if (uri.toString().equals(ORIGIN + "/")) uri = uri.buildUpon().path("/index.html").build();
                 WebResourceResponse resource = assets.shouldInterceptRequest(uri);
                 return resource != null ? resource : new WebResourceResponse("text/plain", "UTF-8", null);
@@ -87,6 +89,20 @@ public class MainActivity extends Activity {
 
     private Object execute(JSONObject request, androidx.webkit.JavaScriptReplyProxy reply) throws Exception {
         String command = request.getString("command");
+        if (command.equals("android_version"))
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        if (command.equals("open_release")) {
+            String tag = request.getString("tag");
+            if (!tag.matches("(?:android-)?v?[0-9]+\\.[0-9]+(?:\\.[0-9]+)?"))
+                throw new IllegalArgumentException("Invalid release");
+            android.net.Uri uri = android.net.Uri.parse("https://github.com/istvikoo/adb-remote/releases/tag/" + tag);
+            try {
+                startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, uri));
+            } catch (android.content.ActivityNotFoundException e) {
+                throw new IllegalArgumentException("Browser unavailable");
+            }
+            return null;
+        }
         if (command.equals("list_devices")) {
             JSONArray devices = new JSONArray();
             if (shell != null && !shell.isClosed())
@@ -113,7 +129,7 @@ public class MainActivity extends Activity {
             }
             socket = new Socket();
             socket.connect(new InetSocketAddress(parts[0], port), 5000);
-            AdbConnection connection = AdbConnection.create(socket, crypto);
+            connection = AdbConnection.create(socket, crypto);
             if (!connection.connect(45, TimeUnit.SECONDS, false))
                 throw new IOException("Confirm debugging on the TV and retry");
             ScheduledFuture<?> deadline = timeout(socket);
@@ -159,6 +175,40 @@ public class MainActivity extends Activity {
             }, "scrcpy").start();
             return null;
         }
+        if (command.equals("list_apps")) {
+            String output = run("pm list packages" + (request.getBoolean("all") ? "" : " -3"));
+            return new JSONArray(DeviceTools.packages(output));
+        }
+        if (command.equals("device_info")) return DeviceTools.info(run(DeviceTools.INFO), serial);
+        if (command.equals("open_url")) {
+            run(DeviceTools.viewUrl(request.getString("url")));
+            return null;
+        }
+        if (command.equals("stop_app") || command.equals("launch_app")) {
+            String pkg = request.getString("package");
+            if (!DeviceTools.validPackage(pkg)) throw new IllegalArgumentException("Invalid package");
+            if (command.equals("stop_app")) {
+                run("am force-stop " + pkg);
+            } else {
+                String start = "am start -a android.intent.action.MAIN -p " + pkg + " -c android.intent.category.";
+                try {
+                    run(start + "LEANBACK_LAUNCHER");
+                } catch (IllegalArgumentException noTvActivity) {
+                    run(start + "LAUNCHER");
+                }
+            }
+            return null;
+        }
+        if (command.equals("reboot_device")) {
+            ScheduledFuture<?> deadline = timeout(socket);
+            try {
+                connection.open("reboot:");
+            } finally {
+                deadline.cancel(false);
+                disconnect();
+            }
+            return null;
+        }
         String input;
         if (command.equals("send_key")) {
             int key = request.getInt("keycode");
@@ -169,17 +219,34 @@ public class MainActivity extends Activity {
         } else {
             throw new IllegalArgumentException("Unknown command");
         }
+        run(input);
+        return null;
+    }
+
+    private String run(String command) throws Exception {
         ScheduledFuture<?> deadline = timeout(socket);
         try {
-            // Some TVs echo the command. Only printf emits the actual status delimiters.
-            shell.write((input + "; printf '\\036%d\\037' $?\n").getBytes(UTF_8));
-            StringBuilder output = new StringBuilder();
-            while (output.length() < 8192) {
-                output.append(new String(shell.read(), UTF_8));
-                if (output.indexOf("\0360\037") >= 0) return null;
-                if (output.indexOf("\037") >= 0) break;
+            // Some TVs echo the command. Only printf emits the actual delimiters.
+            byte[] data = ("printf '\\035'; " + command + "; printf '\\036%d\\037' $?\n").getBytes(UTF_8);
+            if (data.length > 4096) throw new IllegalArgumentException("Command too long");
+            shell.write(data);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            while (bytes.size() < 1024 * 1024) {
+                byte[] chunk = shell.read();
+                bytes.write(chunk);
+                for (byte value : chunk) {
+                    if (value != 31) continue;
+                    String raw = new String(bytes.toByteArray(), UTF_8);
+                    int start = raw.indexOf(29), end = raw.indexOf(30);
+                    if (start < 0 || end <= start) throw new IOException("Invalid shell response");
+                    String output = raw.substring(start + 1, end).replace("\r", "");
+                    if (!raw.startsWith("\0360\037", end) || output.startsWith("Error:")
+                            || output.contains("\nError:") || output.contains("SecurityException:"))
+                        throw new IllegalArgumentException(output.trim().isEmpty() ? "Android rejected command" : output.trim());
+                    return output;
+                }
             }
-            throw new IOException("Android rejected input");
+            throw new IOException("Shell response too large");
         } finally {
             deadline.cancel(false);
         }
@@ -204,6 +271,7 @@ public class MainActivity extends Activity {
         }
         socket = null;
         shell = null;
+        connection = null;
         serial = null;
     }
 

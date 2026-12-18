@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke as desktopInvoke, Channel } from "@tauri-apps/api/core";
+  import { Channel } from "@tauri-apps/api/core";
   import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
   import Updates from "$lib/Updates.svelte";
@@ -11,8 +11,7 @@
 
   import { KEY, keyFor } from "$lib/keys";
 
-  import { android, androidInvoke } from "$lib/android";
-  const invoke = android ? androidInvoke : desktopInvoke;
+  import { android, invoke } from "$lib/android";
 
   // Android fonts render some remote keys as emoji or missing glyphs.
   const icons: Record<number, string> = {
@@ -68,22 +67,22 @@
 
   // ---------- favorite apps (buttons on the remote) ----------
 
-  const FAV_KEY = "adb-remote.favApps";
+  const favoriteKey = $derived(android ? `adb-remote.favApps.${active}` : "adb-remote.favApps");
   let favorites = $state<string[]>([]);
 
-  function loadFavorites() {
+  $effect(() => {
     try {
-      const list: unknown = JSON.parse(localStorage.getItem(FAV_KEY) ?? "[]");
+      const list: unknown = JSON.parse(localStorage.getItem(favoriteKey) ?? "[]");
       favorites = Array.isArray(list) ? list.filter((a) => typeof a === "string") : [];
     } catch {
       favorites = [];
     }
-  }
+  });
 
   function toggleFavorite(pkg: string) {
     favorites = favorites.includes(pkg) ? favorites.filter((f) => f !== pkg) : [...favorites, pkg];
     try {
-      localStorage.setItem(FAV_KEY, JSON.stringify(favorites));
+      localStorage.setItem(favoriteKey, JSON.stringify(favorites));
     } catch {}
   }
 
@@ -600,7 +599,6 @@
       };
     }
     loadQuality();
-    loadFavorites();
     // After a page reload the backend may still be streaming to nobody.
     invoke("stop_all_mirrors").catch(() => {});
     refresh();
@@ -676,9 +674,7 @@
     {@render key("⏻", KEY.power, { cls: "power", title: "Power" })}
   </header>
 
-  {#if !android}
-    <Updates expanded={showDevices} />
-  {/if}
+  <Updates expanded={showDevices} />
   {#if showDevices}
     <section class="panel">
       {#if android && connecting}<span>Allow debugging on the TV</span>{/if}
@@ -742,16 +738,16 @@
     <button class="error" onclick={() => (error = "")} title="Dismiss">{error}</button>
   {/if}
 
-  {#if !android}
-    <nav class="tabs">
-      {#each TABS as [id, label] (id)}
+  <nav class="tabs">
+    {#each TABS as [id, label] (id)}
+      {#if !android || id !== "console"}
         <button class:on={tab === id} onclick={() => openTab(id)}>{label}</button>
-      {/each}
-    </nav>
-  {/if}
+      {/if}
+    {/each}
+  </nav>
 
   {#if tab === "remote"}
-  <section class="remote" class:off={!ready}>
+  <section class="remote" class:withFavorites={favorites.length > 0} class:off={!ready}>
     <div class="dpad">
       {@render key("▲", KEY.up, { repeat: true, cls: "up", title: "Up" })}
       {@render key("◀", KEY.left, { repeat: true, cls: "left", title: "Left" })}
@@ -821,7 +817,7 @@
   {/if}
   {#if visited.tools}
     <div class="pane" class:gone={tab !== "tools"}>
-      <Tools serial={active} {ready} onKey={(code) => press(code)} />
+      <Tools onReboot={refresh} serial={active} {ready} onKey={(code) => press(code)} />
     </div>
   {/if}
 </main>
@@ -879,11 +875,11 @@
   }
   .streaming main.android {
     min-height: calc(100vh - min(56.25vw, 35vh));
-    padding-block: 8px;
-    gap: 8px;
+    padding-block: 6px;
+    gap: 5px;
   }
   .streaming .android .dpad {
-    width: clamp(168px, 24vh, 240px);
+    width: clamp(156px, 21vh, 224px);
   }
   @media (orientation: landscape) {
     .streaming {
@@ -1235,6 +1231,22 @@
     border-radius: 12px;
     padding: 4px;
   }
+  .android .tabs {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .android .tabs button {
+    min-height: 36px;
+    font-size: 15px;
+  }
+  .android .remote.withFavorites {
+    grid-template-rows: auto repeat(3, minmax(48px, 1fr)) auto repeat(2, minmax(48px, 1fr));
+  }
+  .android .remote.withFavorites .dpad {
+    max-width: 26vh;
+  }
+  .android .pane {
+    min-width: 0;
+  }
   .tabs button {
     border-radius: 9px;
     padding: 7px 0;
@@ -1259,6 +1271,13 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .android .favs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+  .android .favs button {
+    flex-shrink: 0;
   }
   .favs button {
     background: #23262d;
