@@ -196,9 +196,17 @@
     await refresh();
   }
 
+  let sentKey = $state<number | null>(null);
+  let feedbackTimer: ReturnType<typeof setTimeout>;
+
   async function press(keycode: number, longpress = false) {
     if (!active) return;
     try {
+      if (android) {
+        sentKey = keycode;
+        clearTimeout(feedbackTimer);
+        feedbackTimer = setTimeout(() => (sentKey = null), 160);
+      }
       await invoke("send_key", { serial: active, keycode, longpress });
     } catch (e) {
       if (android) await refresh();
@@ -253,12 +261,27 @@
     })();
   }
 
+  function startTouch(e: TouchEvent, code: number, repeat: boolean) {
+    if (!android || e.touches.length !== 1) return;
+    // WebView can retarget near misses to the nearest button.
+    const touch = e.touches[0];
+    const button = e.currentTarget as HTMLButtonElement;
+    if (button.contains(document.elementFromPoint(touch.clientX, touch.clientY))) holdStart(code, repeat);
+  }
+
   function startPointer(e: PointerEvent, code: number, repeat: boolean) {
     if (android) {
-      if (!e.isPrimary || e.button !== 0) return;
+      if (e.pointerType === "touch" || !e.isPrimary || e.button !== 0) return;
       (e.currentTarget as HTMLButtonElement).setPointerCapture(e.pointerId);
     }
     holdStart(code, repeat);
+  }
+
+  function checkPointer(e: PointerEvent) {
+    if (!android || !e.isPrimary || !e.buttons) return;
+    // Captured touch events keep targeting the original button even outside it.
+    const button = e.currentTarget as HTMLButtonElement;
+    if (!button.contains(document.elementFromPoint(e.clientX, e.clientY))) holdEnd();
   }
 
   function holdEnd() {
@@ -558,6 +581,7 @@
       for (const event of events) document.addEventListener(event, holdEnd, true);
       return () => {
         holdEnd();
+        clearTimeout(feedbackTimer);
         for (const event of events) document.removeEventListener(event, holdEnd, true);
       };
     }
@@ -579,6 +603,9 @@
     title={opts.title}
     aria-label={opts.title ?? label}
     disabled={!ready}
+    class:sent={sentKey === code}
+    ontouchstart={(e) => startTouch(e, code, opts.repeat ?? false)}
+    onpointermove={checkPointer}
     onpointerdown={(e) => startPointer(e, code, opts.repeat ?? false)}
     onpointerup={holdEnd}
     onpointerleave={holdEnd}
@@ -1045,10 +1072,11 @@
     font-size: 13px;
     font-weight: 600;
   }
-  .key:not(:disabled):hover {
+  main:not(.android) .key:not(:disabled):hover {
     background: #2b2f38;
   }
-  .key:not(:disabled):active {
+  main:not(.android) .key:not(:disabled):active,
+  .android .key.sent {
     background: #3d6fe8;
     transform: scale(0.96);
   }
@@ -1144,8 +1172,12 @@
     width: min(68vw, clamp(168px, 27vh, 260px));
   }
   .android .key {
+    -webkit-tap-highlight-color: transparent;
     display: grid;
     place-items: center;
+  }
+  .android .key.sent {
+    color: white;
   }
   .android .key.small {
     font-size: 15px;
