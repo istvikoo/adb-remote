@@ -142,12 +142,13 @@ public class MainActivity extends Activity {
         }
         ScheduledFuture<?> deadline = timeout(socket);
         try {
-            shell.write((input + " && echo REMOTE_OK || echo REMOTE_FAIL\n").getBytes(UTF_8));
+            // Some TVs echo the command. Only printf emits the actual status delimiters.
+            shell.write((input + "; printf '\\036%d\\037' $?\n").getBytes(UTF_8));
             StringBuilder output = new StringBuilder();
             while (output.length() < 8192) {
                 output.append(new String(shell.read(), UTF_8));
-                if (output.indexOf("REMOTE_OK") >= 0) return null;
-                if (output.indexOf("REMOTE_FAIL") >= 0) break;
+                if (output.indexOf("\0360\037") >= 0) return null;
+                if (output.indexOf("\037") >= 0) break;
             }
             throw new IOException("Android rejected input");
         } finally {
