@@ -97,6 +97,7 @@
       await client.close();
       throw e;
     }
+    localStorage.setItem("last-tv", serial);
     tvSerial = serial;
     tv = client;
     active = serial;
@@ -261,6 +262,7 @@
         if (method === "tv") throw Error("Enter the TV IPv4 address");
         method = "adb";
       }
+      localStorage.removeItem("last-tv");
       mode = method;
       modeChosen = false;
       localStorage.setItem("mode:" + host, method);
@@ -307,6 +309,7 @@
 
   async function disconnect(serial: string) {
     try {
+      if (serial === localStorage.getItem("last-tv")) localStorage.removeItem("last-tv");
       if (serial === tvSerial) await closeTv();
       if (adbDevices.some(d => d.serial === serial)) await invoke("disconnect", { serial });
     } catch (e) {
@@ -711,8 +714,22 @@
 
   onMount(() => () => { void closeTv(); });
 
+  async function restoreRemote() {
+    const serial = localStorage.getItem("last-tv");
+    if (!serial || !saved.includes(serial) || preference(serial) === "adb") return;
+    connecting = true;
+    try {
+      await openTv(serial, preference(serial), true);
+    } catch {
+      // Keep the device picker available if the TV is asleep or unreachable.
+    } finally {
+      connecting = false;
+    }
+  }
+
   onMount(() => {
     loadSaved();
+    void restoreRemote();
     if (android) {
       refresh();
       const video = (event: Event) => {

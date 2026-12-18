@@ -1,6 +1,6 @@
 [package]
 name = "adb-remote"
-version = "0.3.0"
+version = "0.4.0"
 description = "Desktop remote control for Android TV devices over ADB"
 authors = ["istvikoo"]
 license = "MIT"
