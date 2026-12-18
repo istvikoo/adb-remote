@@ -53,9 +53,22 @@
   const remote = $derived(active === tvSerial ? tv : null);
   const adbReady = $derived(adbDevices.some(d => d.serial === active && d.state === "device"));
 
-  function preference(addr: string): Mode {
+  let configuredMode = $state<Mode | null>(null);
+
+  function savedMode(addr: string): Mode | null {
     const value = localStorage.getItem("mode:" + addr.split(":")[0]);
-    return value === "tv" || value === "adb" ? value : "auto";
+    return value === "tv" || value === "adb" || value === "auto" ? value : null;
+  }
+
+  function preference(addr: string): Mode {
+    return savedMode(addr) ?? "auto";
+  }
+
+  function selectDevice(serial: string | null) {
+    active = serial;
+    configuredMode = serial ? savedMode(serial) : null;
+    mode = configuredMode ?? (serial ? (serial === tvSerial ? "tv" : "adb") : "auto");
+    modeChosen = false;
   }
 
   function askPin() {
@@ -100,7 +113,7 @@
     localStorage.setItem("last-tv", serial);
     tvSerial = serial;
     tv = client;
-    active = serial;
+    selectDevice(serial);
     client.listen().catch(async (reason) => {
       if (tv !== client) return;
       const selected = active === serial;
@@ -116,7 +129,7 @@
         if (method === "auto") {
           try {
             if (!adbDevices.some(d => d.serial === serial && d.state === "device")) await enableAdb(serial);
-            active = serial;
+            selectDevice(serial);
             error = "";
           } catch (failure) { error += " · ADB: " + String(failure); }
         }
@@ -226,6 +239,7 @@
 
   function forget(addr: string) {
     localStorage.removeItem("mode:" + addr.split(":")[0]);
+    if (active && active.split(":")[0] === addr.split(":")[0]) configuredMode = null;
     localStorage.removeItem("tv-key:" + addr.split(":")[0]);
     saved = saved.filter((a) => a !== addr);
     try {
@@ -242,7 +256,8 @@
       adbDevices = list;
       adbError = "";
       if (!devices.some((d) => d.serial === active && d.state === "device")) {
-        active = devices.find((d) => d.state === "device")?.serial ?? null;
+        const next = devices.find((d) => d.state === "device")?.serial ?? null;
+        if (next !== active) selectDevice(next);
       }
     } catch (e) {
       if (run === refreshRun) adbError = String(e);
@@ -266,6 +281,7 @@
       mode = method;
       modeChosen = false;
       localStorage.setItem("mode:" + host, method);
+      if (active?.split(":")[0] === host) configuredMode = method;
       await closeTv();
       if (method !== "adb") {
         const serial = addr.includes(":") ? addr : addr + ":5555";
@@ -291,7 +307,7 @@
       address = "";
       await refresh();
       if (devices.some((d) => d.serial === serial && d.state === "device")) {
-        active = serial;
+        selectDevice(serial);
         showDevices = false;
         if (android) return;
         // Already mirroring another device: switch instead of closing the view.
@@ -887,7 +903,7 @@
 
       {#each devices as d (d.serial)}
         <div class="row" class:sel={d.serial === active}>
-          <button class="pick" disabled={d.state !== "device"} onclick={() => (active = d.serial)}>
+          <button class="pick" disabled={d.state !== "device"} onclick={() => selectDevice(d.serial)}>
             <strong>{d.model ?? d.serial}</strong>
             <small>{d.model ? d.serial + " · " : ""}{stateLabel(d.state)}</small>
           </button>
