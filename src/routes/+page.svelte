@@ -740,9 +740,7 @@
 
   <nav class="tabs">
     {#each TABS as [id, label] (id)}
-      {#if !android || id !== "console"}
-        <button class:on={tab === id} onclick={() => openTab(id)}>{label}</button>
-      {/if}
+      <button class:on={tab === id} onclick={() => openTab(id)}>{label}</button>
     {/each}
   </nav>
 
@@ -1231,12 +1229,10 @@
     border-radius: 12px;
     padding: 4px;
   }
-  .android .tabs {
-    grid-template-columns: repeat(3, 1fr);
-  }
   .android .tabs button {
     min-height: 36px;
-    font-size: 15px;
+    padding-inline: 2px;
+    font-size: 14px;
   }
   .android .remote.withFavorites {
     grid-template-rows: auto repeat(3, minmax(48px, 1fr)) auto repeat(2, minmax(48px, 1fr));

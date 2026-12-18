@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+  import { android, invoke } from "$lib/android";
   import { onMount, tick } from "svelte";
 
   let { serial, ready }: { serial: string | null; ready: boolean } = $props();
@@ -134,6 +134,25 @@
     </div>
   {/if}
 
+  {#if android && history.length}
+    <select aria-label="Command history" onchange={(e) => {
+      if (e.currentTarget.selectedIndex === history.length + 1) {
+        history = [];
+        store(HISTORY_KEY, history);
+      } else {
+        command = e.currentTarget.value;
+      }
+      historyIndex = -1;
+      e.currentTarget.selectedIndex = 0;
+    }}>
+      <option value="" disabled selected>History ({history.length})</option>
+      {#each history as cmd (cmd)}
+        <option value={cmd}>{cmd}</option>
+      {/each}
+      <option value="">Clear history</option>
+    </select>
+  {/if}
+
   <form
     onsubmit={(e) => {
       e.preventDefault();
@@ -143,7 +162,7 @@
     <input
       bind:value={command}
       onkeydown={onInputKey}
-      placeholder="Shell command, e.g. getprop ro.product.model"
+      placeholder={android ? "Shell command" : "Shell command, e.g. getprop ro.product.model"}
       disabled={!ready}
       autocomplete="off"
       autocapitalize="off"
@@ -167,6 +186,23 @@
     gap: 8px;
     flex: 1;
     min-height: 0;
+  }
+  :global(.android) .output {
+    min-height: 120px;
+    max-height: 48vh;
+  }
+  :global(.android) .cmd button {
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 18px;
+  }
+  select {
+    min-width: 0;
+    width: 100%;
+    padding: 10px;
+    border-radius: 10px;
+    color: #8fb0ff;
+    background: #1b1d22;
   }
   .output {
     flex: 1;

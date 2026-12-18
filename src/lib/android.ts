@@ -8,7 +8,7 @@ type Bridge = {
 const bridge = typeof window !== "undefined" && (window as Window & { AndroidRemote?: Bridge }).AndroidRemote;
 export const android = !!bridge;
 let id = 0;
-const pending = new Map<number, (response: { value: unknown; error?: string }) => void>();
+const pending = new Map<number, (response: { value: unknown; error?: string; progress?: [number, number] }) => void>();
 
 if (bridge) {
   bridge.onmessage = ({ data }) => {
@@ -21,15 +21,19 @@ if (bridge) {
     }
     const response = JSON.parse(data);
     pending.get(response.id)?.(response);
-    pending.delete(response.id);
+    if (!response.progress) pending.delete(response.id);
   };
 }
 
-function androidInvoke<T>(command: string, args = {}): Promise<T> {
+function androidInvoke<T>(action: string, args: Record<string, unknown> = {}): Promise<T> {
   return new Promise((resolve, reject) => {
     if (!bridge) return reject("Android bridge unavailable");
-    bridge.postMessage(JSON.stringify({ id: ++id, command, ...args }));
-    pending.set(id, ({ value, error }) => error ? reject(error) : resolve(value as T));
+    bridge.postMessage(JSON.stringify({ ...args, id: ++id, action }));
+    pending.set(id, ({ value, error, progress }) => {
+      if (progress && typeof args.onProgress === "function") args.onProgress(progress);
+      else if (error) reject(error);
+      else resolve(value as T);
+    });
   });
 }
 

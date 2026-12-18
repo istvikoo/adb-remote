@@ -85,11 +85,11 @@
     for (const [i, path] of apks.entries()) {
       const name = fileName(path);
       installing = { name, index: i + 1, count: apks.length, sent: 0, total: 0 };
-      const onProgress = new Channel<[number, number]>();
-      onProgress.onmessage = ([sent, total]) => {
+      const progress = ([sent, total]: [number, number]) => {
         if (installing) installing = { ...installing, sent, total };
       };
       try {
+        const onProgress = android ? progress : new Channel<[number, number]>(progress);
         await invoke("install_apk", { serial: target, path, onProgress });
         done.push(name);
       } catch (e) {
@@ -105,6 +105,15 @@
   }
 
   async function pickApk() {
+    if (android) {
+      try {
+        const paths = await invoke<string[]>("pick_apk", { serial });
+        if (paths.length) await install(paths);
+      } catch (e) {
+        message = String(e);
+      }
+      return;
+    }
     const picked = await open({
       multiple: true,
       directory: false,
@@ -161,11 +170,10 @@
       <input type="checkbox" bind:checked={showAll} disabled={!ready} />
       Show system apps
     </label>
-    {#if !android}
-      <button class="plain" disabled={!ready || installing !== null} onclick={pickApk} title="Or drop .apk files onto the window">
-        Install APK…
-      </button>
-    {/if}
+    <button class="plain" disabled={!ready || installing !== null} onclick={pickApk}
+      title={android ? "Select APK files" : "Or drop .apk files onto the window"}>
+      Install APK…
+    </button>
   </div>
 
   {#if installing}

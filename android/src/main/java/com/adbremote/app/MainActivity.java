@@ -1,6 +1,10 @@
 package com.adbremote.app;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import androidx.webkit.JavaScriptReplyProxy;
 import android.os.Bundle;
 import android.webkit.*;
 import androidx.webkit.WebViewAssetLoader;
@@ -27,6 +31,9 @@ public class MainActivity extends Activity {
     private String serial;
     private AdbCrypto crypto;
     private volatile Mirror mirror;
+    private AdbTask console, installer;
+    private final java.util.Map<String, Uri> selected = new java.util.HashMap<>();
+    private volatile CompletableFuture<Intent> picker;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -62,33 +69,133 @@ public class MainActivity extends Activity {
                 String data = message.getData();
                 worker.execute(() -> {
                     String result = handle(data, reply);
-                    runOnUiThread(() -> {
-                        if (web != null) reply.postMessage(result);
-                    });
+                    if (result != null) post(reply, result);
                 });
             });
         web.loadUrl(ORIGIN + "/");
     }
 
-    private String handle(String data, androidx.webkit.JavaScriptReplyProxy reply) {
+    private String handle(String data, JavaScriptReplyProxy reply) {
         JSONObject response = new JSONObject();
         try {
             JSONObject request = new JSONObject(data);
             response.put("id", request.getInt("id"));
-            response.put("value", execute(request, reply));
+            String action = request.getString("action");
+            if (action.equals("cancel_shell")) {
+                if (console != null) console.stop("Stopped");
+            } else if (action.equals("run_shell") || action.equals("install_apk") || action.equals("pick_apk")) {
+                if (serial == null || !serial.equals(request.getString("serial")))
+                    throw new IllegalArgumentException("Device disconnected");
+                if (action.equals("pick_apk")) pickApk(response, reply);
+                else startTask(action, request, response, reply);
+                return null;
+            } else {
+                response.put("value", execute(request, reply));
+            }
         } catch (Exception e) {
             if (!(e instanceof IllegalArgumentException)) disconnect();
-            try {
-                response.put("error", e.getMessage() == null ? "ADB connection failed" : e.getMessage());
-            } catch (JSONException impossible) {
-                throw new AssertionError(impossible);
-            }
+            fail(response, e.getMessage());
         }
         return response.toString();
     }
 
-    private Object execute(JSONObject request, androidx.webkit.JavaScriptReplyProxy reply) throws Exception {
-        String command = request.getString("command");
+    private void post(JavaScriptReplyProxy reply, String result) {
+        runOnUiThread(() -> {
+            if (web != null) reply.postMessage(result);
+        });
+    }
+
+    private void fail(JSONObject response, String message) {
+        try { response.put("error", message == null ? "Operation failed" : message); }
+        catch (JSONException impossible) { throw new AssertionError(impossible); }
+    }
+
+    private void pickApk(JSONObject response, JavaScriptReplyProxy reply) {
+        if (picker != null) throw new IllegalArgumentException("File picker already open");
+        selected.clear();
+        picker = new CompletableFuture<>();
+        picker.whenCompleteAsync((data, error) -> {
+            try {
+                if (error != null) throw new IOException("File picker unavailable");
+                JSONArray paths = new JSONArray();
+                if (data != null) {
+                    android.content.ClipData clip = data.getClipData();
+                    for (int i = 0; i < (clip == null ? 1 : clip.getItemCount()); i++) {
+                        Uri uri = clip == null ? data.getData() : clip.getItemAt(i).getUri();
+                        if (uri == null || !"content".equals(uri.getScheme())) continue;
+                        try (android.database.Cursor cursor = getContentResolver().query(uri,
+                                new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                            if (cursor == null || !cursor.moveToFirst()) continue;
+                            String name = cursor.getString(0);
+                            if (name == null || !name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) continue;
+                            String path = i + "/" + name;
+                            selected.put(path, uri);
+                            paths.put(path);
+                        }
+                    }
+                    if (paths.length() == 0) throw new IOException("Choose an APK file");
+                }
+                response.put("value", paths);
+            } catch (Exception e) {
+                fail(response, e.getMessage());
+            }
+            post(reply, response.toString());
+        }, worker);
+        runOnUiThread(() -> {
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/vnd.android.package-archive")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1);
+            } catch (android.content.ActivityNotFoundException e) {
+                picker.completeExceptionally(e);
+                picker = null;
+            }
+        });
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == 1 && picker != null) {
+            picker.complete(result == RESULT_OK ? data : null);
+            picker = null;
+        }
+    }
+
+    private void startTask(String action, JSONObject request, JSONObject response, JavaScriptReplyProxy reply)
+            throws JSONException {
+        boolean apk = action.equals("install_apk");
+        Uri uri = apk ? selected.remove(request.getString("path")) : null;
+        if (apk && uri == null) throw new IllegalArgumentException("Select the APK again");
+        int id = request.getInt("id");
+        SocketAddress address = socket.getRemoteSocketAddress();
+        AdbCrypto key = crypto;
+        AdbTask task = new AdbTask();
+        if (apk) installer = task;
+        else console = task;
+        int seconds = apk ? 300 : 15;
+        ScheduledFuture<?> deadline = timer.schedule(() -> task.stop("Timed out after " + seconds + " s"),
+            seconds, TimeUnit.SECONDS);
+        new Thread(() -> {
+            try {
+                AdbConnection adb = task.connect(address, key);
+                if (apk) {
+                    task.install(adb, getContentResolver(), uri, (sent, total) ->
+                        post(reply, "{\"id\":" + id + ",\"progress\":[" + sent + "," + total + "]}"));
+                } else {
+                    response.put("value", task.shell(adb, request.getString("command")));
+                }
+            } catch (Exception e) {
+                fail(response, task.error(e));
+            } finally {
+                deadline.cancel(false);
+                task.stop("Finished");
+            }
+            post(reply, response.toString());
+        }, action).start();
+    }
+
+    private Object execute(JSONObject request, JavaScriptReplyProxy reply) throws Exception {
+        String command = request.getString("action");
         if (command.equals("android_version"))
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         if (command.equals("open_release")) {
@@ -266,6 +373,9 @@ public class MainActivity extends Activity {
 
     private void disconnect() {
         stopMirror();
+        if (console != null) console.stop("Disconnected");
+        if (installer != null) installer.stop("Disconnected");
+        selected.clear();
         if (socket != null) {
             try { socket.close(); } catch (IOException ignored) {}
         }
