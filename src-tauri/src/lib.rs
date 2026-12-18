@@ -1,3 +1,4 @@
+mod tv;
 mod adb;
 mod h264;
 mod scrcpy;
@@ -238,10 +239,12 @@ fn reboot_device(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(tv::Tv::default())
         .manage(Sessions::default())
         .manage(Mirrors::default())
         .manage(ConsoleCancel::default())
         .invoke_handler(tauri::generate_handler![
+            tv::tv,
             updates::has_update,
             updates::open_release,
             list_devices,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Tv } from "$lib/tv";
   import { Channel } from "@tauri-apps/api/core";
   import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
@@ -35,8 +36,95 @@
 
   const SAVED_KEY = "adb-remote.saved";
 
-  let devices = $state<Device[]>([]);
   let active = $state<string | null>(null);
+  let adbDevices = $state<Device[]>([]);
+  type Mode = "auto" | "tv" | "adb";
+  let mode = $state<Mode>("auto");
+  let modeChosen = $state(false);
+  let tv = $state.raw<Tv | null>(null);
+  let tvSerial = $state("");
+  let pin = $state("");
+  let answer = $state<((pin: string) => void) | null>(null);
+  let usingAdb = $state(false);
+  const devices = $derived(tv ? [
+    {serial: tvSerial, state: "device", model: "Remote v2"},
+    ...adbDevices.filter(d => d.serial !== tvSerial)
+  ] : adbDevices);
+  const remote = $derived(active === tvSerial ? tv : null);
+  const adbReady = $derived(adbDevices.some(d => d.serial === active && d.state === "device"));
+
+  function preference(addr: string): Mode {
+    const value = localStorage.getItem("mode:" + addr.split(":")[0]);
+    return value === "tv" || value === "adb" ? value : "auto";
+  }
+
+  function askPin() {
+    pin = "";
+    showDevices = true;
+    return new Promise<string>(resolve => answer = resolve);
+  }
+
+  function finishPin(value: string) {
+    answer?.(value);
+    answer = null;
+    pin = "";
+  }
+
+  async function closeTv() {
+    holdEnd();
+    const old = tv;
+    tv = null;
+    tvSerial = "";
+    if (old) await old.close();
+  }
+
+  async function enableAdb(serial: string) {
+    usingAdb = true;
+    try {
+      await invoke("connect", {address: serial});
+      await refresh();
+    } finally {
+      usingAdb = false;
+    }
+  }
+
+  async function openTv(serial: string, method: Mode, retry = false, pairAgain = false) {
+    const host = serial.split(":")[0];
+    const client = new Tv(host);
+    try {
+      await client.connect(retry ? undefined : askPin, pairAgain);
+    } catch (e) {
+      await client.close();
+      throw e;
+    }
+    tvSerial = serial;
+    tv = client;
+    active = serial;
+    client.listen().catch(async (reason) => {
+      if (tv !== client) return;
+      const selected = active === serial;
+      await closeTv();
+      if (!selected || connecting) return;
+      connecting = true;
+      error = "Remote v2 disconnected. Reconnecting…";
+      try {
+        await openTv(serial, method, true);
+        error = "";
+      } catch (e) {
+        error = String(e || reason);
+        if (method === "auto") {
+          try {
+            if (!adbDevices.some(d => d.serial === serial && d.state === "device")) await enableAdb(serial);
+            active = serial;
+            error = "";
+          } catch (failure) { error += " · ADB: " + String(failure); }
+        }
+      } finally {
+        connecting = false;
+        await refresh();
+      }
+    });
+  }
   let address = $state("");
   let saved = $state<string[]>([]);
   let connecting = $state(false);
@@ -136,6 +224,8 @@
   }
 
   function forget(addr: string) {
+    localStorage.removeItem("mode:" + addr.split(":")[0]);
+    localStorage.removeItem("tv-key:" + addr.split(":")[0]);
     saved = saved.filter((a) => a !== addr);
     try {
       localStorage.setItem(SAVED_KEY, JSON.stringify(saved));
@@ -148,7 +238,7 @@
     try {
       const list = await invoke<Device[]>("list_devices");
       if (run !== refreshRun) return;
-      devices = list;
+      adbDevices = list;
       adbError = "";
       if (!devices.some((d) => d.serial === active && d.state === "device")) {
         active = devices.find((d) => d.state === "device")?.serial ?? null;
@@ -160,13 +250,41 @@
     }
   }
 
-  async function connect(addr: string) {
-    if (connecting || !addr.trim()) return;
+  async function connect(addr: string, method = mode, pairAgain = false) {
+    if (connecting || usingAdb || !addr.trim()) return;
     connecting = true;
     error = "";
     try {
+      addr = addr.trim();
+      const host = addr.split(":")[0];
+      if (method !== "adb" && !/^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$/.test(addr)) {
+        if (method === "tv") throw Error("Enter the TV IPv4 address");
+        method = "adb";
+      }
+      mode = method;
+      modeChosen = false;
+      localStorage.setItem("mode:" + host, method);
+      await closeTv();
+      if (method !== "adb") {
+        const serial = addr.includes(":") ? addr : addr + ":5555";
+        try {
+          await openTv(serial, method, false, pairAgain);
+          remember(serial);
+          address = "";
+          showDevices = false;
+          return;
+        } catch (e) {
+          if (e instanceof DOMException && e.name === "AbortError") {
+            await refresh();
+            return;
+          }
+          if (method === "tv" || pairAgain || e instanceof RangeError) throw e;
+          error = "Remote v2: " + String(e);
+        }
+      }
+      usingAdb = true;
       const serial = await invoke<string>("connect", { address: addr });
-      if (android) error = "";
+      error = "";
       remember(serial);
       address = "";
       await refresh();
@@ -179,16 +297,18 @@
         startMirror();
       }
     } catch (e) {
-      error = String(e);
+      error = error ? error + " · ADB: " + String(e) : String(e);
       await refresh();
     } finally {
       connecting = false;
+      usingAdb = false;
     }
   }
 
   async function disconnect(serial: string) {
     try {
-      await invoke("disconnect", { serial });
+      if (serial === tvSerial) await closeTv();
+      if (adbDevices.some(d => d.serial === serial)) await invoke("disconnect", { serial });
     } catch (e) {
       error = String(e);
     }
@@ -206,6 +326,7 @@
         clearTimeout(feedbackTimer);
         feedbackTimer = setTimeout(() => (sentKey = null), 160);
       }
+      if (remote) return await remote.key(keycode);
       await invoke("send_key", { serial: active, keycode, longpress });
     } catch (e) {
       if (android) await refresh();
@@ -221,7 +342,12 @@
   /** Key currently held down through the scrcpy control channel. */
   let heldKey: { serial: string; keycode: number } | null = null;
 
+  let tvHeld: {client: Tv; code: number} | null = null;
   function releaseHeld() {
+    if (tvHeld) {
+      tvHeld.client.key(tvHeld.code, 2).catch(e => error = String(e));
+      tvHeld = null;
+    }
     if (!heldKey) return;
     sendInput("key_event", { serial: heldKey.serial, keycode: heldKey.keycode, action: 1, repeat: 0 });
     heldKey = null;
@@ -232,6 +358,11 @@
     releaseHeld();
     const target = active;
     const token = ++holdToken;
+    if (remote) {
+      tvHeld = {client:remote, code:keycode};
+      remote.key(keycode, 1).catch(e => error = String(e));
+      return;
+    }
     if (!android && mirroring && hasPicture && mirrorSerial && mirrorSerial === active) {
       // Screen view is on: send a real key-down now and key-up on release, with
       // repeat events in between like a hardware remote, so long presses work.
@@ -293,7 +424,8 @@
     const sent = text;
     const serial = active;
     try {
-      await invoke("send_text", { serial, text: sent });
+      if (remote) await remote.text(sent);
+      else await invoke("send_text", { serial, text: sent });
       if (text === sent && active === serial) text = "";
     } catch (e) {
       if (android) await refresh();
@@ -487,7 +619,7 @@
 
   $effect(() => {
     // Device gone or another one selected: stop mirroring.
-    if (mirroring && !mirrorBusy && (!ready || active !== mirrorSerial)) stopMirror();
+    if (mirroring && !mirrorBusy && (!adbReady || active !== mirrorSerial)) stopMirror();
   });
 
   /** Touch and scroll events are sent strictly one after another, so a
@@ -561,7 +693,7 @@
 
   function isTyping(e: KeyboardEvent) {
     const t = e.target as HTMLElement | null;
-    return !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA");
+    return !!t && (t.tagName === "SELECT" || t.tagName === "INPUT" || t.tagName === "TEXTAREA");
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -576,6 +708,8 @@
   function onKeyUp(e: KeyboardEvent) {
     if (keyFor(e)) holdEnd();
   }
+
+  onMount(() => () => { void closeTv(); });
 
   onMount(() => {
     loadSaved();
@@ -657,7 +791,7 @@
       <span class="dot" class:on={ready}></span>
       <span class="name">
         {#if activeDevice}
-          {activeDevice.model ?? activeDevice.serial}
+          {remote ? "Remote v2 · " + remote.host : "ADB · " + (activeDevice.model ?? activeDevice.serial)}
         {:else}
           Not connected
         {/if}
@@ -667,7 +801,7 @@
     <button
       class="view"
       class:on={mirroring}
-      disabled={!ready || mirrorBusy}
+      disabled={!adbReady || mirrorBusy}
       title={mirroring ? "Turn off screen view" : "Show the device screen"}
       onclick={() => (mirroring ? stopMirror() : startMirror())}
     >{android && mirroring ? "Stop" : "Screen"}</button>
@@ -677,7 +811,25 @@
   <Updates expanded={showDevices} />
   {#if showDevices}
     <section class="panel">
-      {#if android && connecting}<span>Allow debugging on the TV</span>{/if}
+      <label class="quality">
+        <span>Control</span>
+        <select bind:value={mode} onchange={() => modeChosen = true} disabled={connecting}>
+          <option value="auto">Auto · Remote v2 → ADB</option>
+          <option value="tv">Android TV Remote v2</option>
+          <option value="adb">ADB (classic)</option>
+        </select>
+      </label>
+      {#if answer}
+        <form onsubmit={(e) => { e.preventDefault(); finishPin(pin); }}>
+          <input bind:value={pin} placeholder="6-digit TV code" maxlength="6" pattern="[a-fA-F0-9]{6}" required autocomplete="off" />
+          <button class="primary">Pair</button>
+          <button type="button" onclick={() => finishPin("")}>Cancel</button>
+        </form>
+      {/if}
+      {#if remote && !adbReady}
+        <button disabled={usingAdb || connecting} onclick={() => enableAdb(tvSerial).catch(e => error = String(e))}>Connect ADB for screen &amp; tools</button>
+      {/if}
+      {#if android && usingAdb}<span>Allow debugging on the TV</span>{/if}
       <form
         onsubmit={(e) => {
           e.preventDefault();
@@ -686,6 +838,11 @@
       >
         <input
           bind:value={address}
+          disabled={connecting}
+          oninput={(e) => {
+            const value = e.currentTarget.value.trim();
+            if (!modeChosen) mode = preference(value);
+          }}
           placeholder="Device IP, e.g. 192.168.1.50"
           autocomplete="off"
           spellcheck="false"
@@ -695,6 +852,11 @@
         </button>
       </form>
 
+      {#if address && mode !== "adb" && saved.some(a => a.split(":")[0] === address.trim().split(":")[0])}
+        <button disabled={connecting} onclick={() => {
+          connect(address, mode, true);
+        }}>Pair again</button>
+      {/if}
       {#if !android}
         <label class="quality">
           <span>Screen quality</span>
@@ -722,7 +884,7 @@
         <div class="saved">
           {#each saved.filter((a) => !devices.some((d) => d.serial === a)) as a (a)}
             <span class="chip">
-              <button onclick={() => connect(a)} disabled={connecting}>{a.replace(/:5555$/, "")}</button>
+              <button onclick={() => connect(a, modeChosen ? mode : preference(a))} disabled={connecting}>{a.replace(/:5555$/, "")}</button>
               <button class="x" title="Forget" onclick={() => forget(a)}>✕</button>
             </span>
           {/each}
@@ -731,7 +893,7 @@
     </section>
   {/if}
 
-  {#if adbError}
+  {#if adbError && !remote}
     <div class="error">{adbError}</div>
   {/if}
   {#if error}
@@ -777,7 +939,7 @@
     {#if favorites.length}
       <div class="favs">
         {#each favorites as pkg (pkg)}
-          <button disabled={!ready} title={pkg} onclick={() => launchFavorite(pkg)}>{appLabel(pkg)}</button>
+          <button disabled={!adbReady} title={pkg} onclick={() => launchFavorite(pkg)}>{appLabel(pkg)}</button>
         {/each}
       </div>
     {/if}
@@ -789,7 +951,7 @@
         sendText();
       }}
     >
-      <input bind:value={text} placeholder={!android && mirroring ? "Text" : "Text (Latin only)"} disabled={!ready} autocomplete="off" spellcheck="false" />
+      <input bind:value={text} placeholder={remote || (!android && mirroring) ? "Text" : "Text (Latin only)"} disabled={!ready} autocomplete="off" spellcheck="false" />
       <button class="primary" disabled={!ready || !text}>Send</button>
     </form>
     <div class="grid three">
@@ -805,17 +967,17 @@
   {/if}
   {#if visited.apps}
     <div class="pane" class:gone={tab !== "apps"}>
-      <Apps active={tab === "apps"} serial={active} {ready} {favorites} onToggleFavorite={toggleFavorite} />
+      <Apps active={tab === "apps"} serial={active} ready={adbReady} {favorites} onToggleFavorite={toggleFavorite} />
     </div>
   {/if}
   {#if visited.console}
     <div class="pane" class:gone={tab !== "console"}>
-      <Console serial={active} {ready} />
+      <Console serial={active} ready={adbReady} />
     </div>
   {/if}
   {#if visited.tools}
     <div class="pane" class:gone={tab !== "tools"}>
-      <Tools onReboot={refresh} serial={active} {ready} onKey={(code) => press(code)} />
+      <Tools onReboot={refresh} serial={active} ready={adbReady} onKey={(code) => press(code)} />
     </div>
   {/if}
 </main>

@@ -25,6 +25,8 @@ public class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private WebView web;
+    private final ExecutorService tvWorker = Executors.newSingleThreadExecutor();
+    private final TvSocket tv = new TvSocket();
     private Socket socket;
     private AdbStream shell;
     private AdbConnection connection;
@@ -67,7 +69,11 @@ public class MainActivity extends Activity {
             (view, message, origin, mainFrame, reply) -> {
                 if (!mainFrame) return;
                 String data = message.getData();
-                worker.execute(() -> {
+                ExecutorService executor = worker;
+                try {
+                    if ("tv".equals(new JSONObject(data).optString("action"))) executor = tvWorker;
+                } catch (JSONException ignored) {}
+                executor.execute(() -> {
                     String result = handle(data, reply);
                     if (result != null) post(reply, result);
                 });
@@ -81,6 +87,11 @@ public class MainActivity extends Activity {
             JSONObject request = new JSONObject(data);
             response.put("id", request.getInt("id"));
             String action = request.getString("action");
+            if (action.equals("tv")) {
+                try { response.put("value", tv.execute(request)); }
+                catch (Exception e) { fail(response, e.toString()); }
+                return response.toString();
+            }
             if (action.equals("cancel_shell")) {
                 if (console != null) console.stop("Stopped");
             } else if (action.equals("run_shell") || action.equals("install_apk") || action.equals("pick_apk")) {
@@ -390,6 +401,8 @@ public class MainActivity extends Activity {
             disconnect();
             timer.shutdown();
         });
+        tvWorker.execute(tv::close);
+        tvWorker.shutdown();
         worker.shutdown();
         if (web != null) web.destroy();
         web = null;
