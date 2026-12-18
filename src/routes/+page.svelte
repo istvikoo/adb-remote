@@ -580,6 +580,24 @@
     }
   }
 
+  async function toggleScreen() {
+    if (mirroring) return stopMirror();
+    const serial = active;
+    if (!serial) return;
+    if (!adbReady && remote) {
+      error = "";
+      try {
+        await enableAdb(serial);
+        if (active !== serial) return;
+        if (!adbReady) throw Error(adbError || "ADB unavailable");
+      } catch (e) {
+        error = "Screen requires ADB. Enable network debugging and allow access on the TV. " + String(e);
+        return;
+      }
+    }
+    await startMirror();
+  }
+
   async function startMirror() {
     if (!active || mirrorBusy || mirroring) return;
     const serial = active;
@@ -839,10 +857,10 @@
     <button
       class="view"
       class:on={mirroring}
-      disabled={!adbReady || mirrorBusy}
+      disabled={(!adbReady && !remote) || mirrorBusy || connecting || usingAdb}
       title={mirroring ? "Turn off screen view" : "Show the device screen"}
-      onclick={() => (mirroring ? stopMirror() : startMirror())}
-    >{android && mirroring ? "Stop" : "Screen"}</button>
+      onclick={toggleScreen}
+    >{android && mirroring ? "Stop" : usingAdb && remote ? "ADB…" : "Screen"}</button>
     {@render key("⏻", KEY.power, { cls: "power", title: "Power" })}
   </header>
 
