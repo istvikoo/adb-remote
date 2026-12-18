@@ -267,6 +267,10 @@
     }
   }
 
+  function isNetworkAddress(addr: string) {
+    return /^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$/.test(addr);
+  }
+
   async function connect(addr: string, method = mode, pairAgain = false) {
     if (connecting || usingAdb || !addr.trim()) return;
     connecting = true;
@@ -274,7 +278,7 @@
     try {
       addr = addr.trim();
       const host = addr.split(":")[0];
-      if (method !== "adb" && !/^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$/.test(addr)) {
+      if (method !== "adb" && !isNetworkAddress(addr)) {
         if (method === "tv") throw Error("Enter the TV IPv4 address");
         method = "adb";
       }
@@ -872,6 +876,11 @@
           <option value="adb">ADB (classic)</option>
         </select>
       </label>
+      {#if modeChosen && active && isNetworkAddress(active) && !address.trim()}
+        <button class="primary" disabled={connecting || usingAdb} onclick={() => active && connect(active, mode)}>
+          Apply to {active.split(":")[0]}
+        </button>
+      {/if}
       {#if answer}
         <form onsubmit={(e) => { e.preventDefault(); finishPin(pin); }}>
           <input bind:value={pin} placeholder="6-digit TV code" maxlength="6" pattern={"[a-fA-F0-9]{6}"} required autocomplete="off" />
@@ -923,7 +932,10 @@
 
       {#each devices as d (d.serial)}
         <div class="row" class:sel={d.serial === active}>
-          <button class="pick" disabled={d.state !== "device"} onclick={() => selectDevice(d.serial)}>
+          <button class="pick" disabled={d.state !== "device" || connecting || usingAdb} onclick={() => {
+            if (modeChosen && isNetworkAddress(d.serial)) connect(d.serial, mode);
+            else selectDevice(d.serial);
+          }}>
             <strong>{d.model ?? d.serial}</strong>
             <small>{d.model ? d.serial + " · " : ""}{stateLabel(d.state)}</small>
           </button>
